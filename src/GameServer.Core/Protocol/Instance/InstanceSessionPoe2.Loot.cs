@@ -54,6 +54,8 @@ public sealed partial class InstanceSessionPoe2
         _startingWeapon = weapon;
     }
 
+    public GameServer.Modding.DropMods Mods { get; init; } = GameServer.Modding.DropMods.Empty;
+
     // A kill's drops where the monster fell, each a WorldItem object (S→C 0x2f7), rolled on the session's generator by
     // Poe2Drops (wave 67): the monster's level, its rarity's item quantity, rarity and higher-level gear (wave 49).
     private IEnumerable<byte[]> DropLoot(int monster, double now)
@@ -62,7 +64,7 @@ public sealed partial class InstanceSessionPoe2
         var context = Poe2Drops.ForMonster(m.Level, m.Rolled?.Rarity ?? m.Object.Rarity, m.Rolled, varietyId: m.VarietyId);
         // A waystone's map (wave 105): its mods' item quantity and rarity on every drop.
         if (MapRun is { } run) context = context with { ItemQuantity = context.ItemQuantity + run.ItemQuantity, ItemRarity = context.ItemRarity + run.ItemRarity };
-        var drops = Poe2Drops.Roll(new Poe2DropTables(_itemTypes, _gemTable, _modTable, Uniques), context, _random).ToList();
+        var drops = Poe2Drops.Roll(new Poe2DropTables(_itemTypes, _gemTable, _modTable, Uniques), Mods.Apply(context), _random).Select(Mods.Prepare).ToList();
         // An Act 1 boss's quest item (wave 71), once: not while the character carries one or after using it.
         if ((Poe2Drops.BossQuestItem(_itemTypes, m.VarietyId, HadQuestItem) ?? LaterBossQuestItem(m.VarietyId)) is { } quest) drops.Add(quest);   // wave 103: Act 2/3's
         if (drops.Count == 0) yield break;

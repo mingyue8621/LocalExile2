@@ -192,6 +192,6 @@ public sealed partial class InstanceSessionPoe2
         var context = new Poe2DropContext(ChestLevel, rarity, Source: Poe2DropSource.Chest);
         int count = ChestItemCount(chest, _random);
         return Poe2Drops.RollItems(new Poe2DropTables(_itemTypes, _gemTable, _modTable), context, count,
-            chest.Breakable ? BreakableGoldPercent : ChestGoldPercent, _random);
+            chest.Breakable ? BreakableGoldPercent : ChestGoldPercent, _random).Select(Mods.Prepare);
     }
 }

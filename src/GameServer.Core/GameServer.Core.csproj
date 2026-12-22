@@ -11,4 +11,10 @@
     <InternalsVisibleTo Include="GameServer.Core.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Only these reviewed server-side hooks are part of the PoE2 build. -->
+    <Compile Include="../../LocalExile-Mods/mods/itemquantity/Server/ItemQuantityMod.cs" Link="Mods/ItemQuantityMod.cs" />
+    <Compile Include="../../LocalExile-Mods/mods/itemrarity/Server/ItemRarityMod.cs" Link="Mods/ItemRarityMod.cs" />
+    <Compile Include="../../LocalExile-Mods/mods/autoidentify/Server/AutoIdentify.cs" Link="Mods/AutoIdentify.cs" />
+  </ItemGroup>
 </Project>
