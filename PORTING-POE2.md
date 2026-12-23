@@ -4813,15 +4813,27 @@ Warrior's root 47175, Titan / Warbringer / Smith of Kitava, 8 points).
    its class's; 5152 graph nodes. Wave 28's live allocations fit (Melee Damage 3936 next to the Warrior start).
 9. *C→S `0x2ef`* (`0x140d02e90`, to the `[+0x1b0]` connection): a string, a u32 and two u16 row indices (75- and
    31-byte rows); it looks like the build planner. Not handled.
+10. *A node's choices* (build 27491293). The record the client's check reads at +0x1b3 (`0x141eb1120`, wave 28) is the
+   row's VariantType (+0x1a3 on 1.0, whose columns from SkillPointsGranted on sit 0x10 lower): a PassiveSkillVariantTypes
+   row, and PassiveSkillVariants lists the PassiveSkills of each. Every attribute node has GenericAttribute (Strength,
+   Dexterity, Intelligence), 14 ascendancy notables and 7 quest reward nodes of the graph have types of their own
+   (Formative Years, Lucid Dreaming ...). PathfinderAlternateAttribute (Damage, Defences, Cost Efficiency) is no node's
+   type: Traveller's Wisdom's stat `display_travellers_wisdom_extra_attribute_options` offers it on attribute nodes.
+   `passives.py` writes both as "choices" and "attributeChoices". The IsMultipleChoice nodes (two on 1.0) have no
+   type: their options are nodes of the graph, allocated by themselves.
 
 **Built** (behind the switches; off, the tree works as in wave 28).
 - **`Game_POE2_PASSIVE_RULES=1`.** The weapon set byte is kept, echoed in `0x3a` and saved. The passive, weapon set and
   ascendancy pools are checked as the client counts them (a pool already overdrawn stays; a node is refused only when it
-  raises the overdraft); a node the connection check would drop is refused (main nodes connect through main nodes, set
+  raises the overdraft); a node outside the graph or without a PassiveSkills row, a weapon set byte above 2 and a
+  choice the node does not offer are refused (the choices are point 10's; the 435 graph nodes without a row are all
+  dead ends on 1.0); a node the connection check would drop is refused (main nodes connect through main nodes, set
   nodes through main nodes and their own set's, ascendancy nodes from their start and only for the character's
   ascendancy). A refund still costs GoldRespecPrices gold per node (`0x2db`); one that would cut other nodes off is
   refused with the tree and the gold unchanged; Refund all clears everything, records included. A set node's stats
-  count only while its set is in use: a weapon swap sends the passive stats again, a stat that went away as 0.
+  count only while its set is in use, on the sheet, in the combat rules' stats (wave 104) and in the charge and flask
+  stats (wave 95) alike: a weapon swap sends the passive stats again, a stat that went away as 0, and renews the
+  combat stats at once. Charges above a maximum that went down stay until the next gain of their type.
 - **`Game_POE2_ASCENDANCY=1`.** `0x41`, or the chat test aid **`/ascendancy [name | 1-3]`** (no server message opens the
   selector window), sets the ascendancy; a change drops the old ascendancy's nodes; `0x3a` carries the class byte with
   the ascendancy and the ascendancy points; a new AscendancyPoints flag sends `0x3a` again; ascendancy nodes allocate.
@@ -4904,8 +4916,12 @@ pick up, place, swap and stack work in a tab as in the inventory.
 (`Stash`); a move that changes the stash sends `"set_items"` with `Items` and `Stash`, which
 `AccountService.SetItemsAndStash` writes in one `IAccountStore.UpdateCharacterAndAccount` (`SqliteAccountStore`: one
 transaction), so an item moved between the inventory and the stash is saved in one place. Other moves save the
-inventory alone, as before. On entering, a saved item on a taken cell (or of another inventory id) goes to the first
-free cell of its tab, then of any tab; items of an unknown type are left out, as the inventory does.
+inventory alone, as before. Two sessions of an account may overlap (a second login, or a save still on its way during a
+character switch), and each save is a whole snapshot, so "resolve" numbers every load (`Session`) and Auth refuses a
+"set_items" of a session once a newer one loaded the character, or with a stash any character of the account
+(`InstanceDirectory.Handle`); the Gateway then closes the refused session.
+On entering, a saved item on a taken cell (or of another inventory id) goes to the first free cell of its tab, then of
+any tab; items of an unknown type are left out, as the inventory does.
 
 **To check live** (Gateway with `Game_POE2_TRACE=1`, in the camp):
 1. Entering: no client complaint on `0x23` (the tab records) or the `0xdf` buffer (its four row-26 inventories at
@@ -6421,6 +6437,9 @@ durations, the chill and shock durations); ResistancePenaltyPerAreaLevel (0 to l
   flat, × increased, −90 % at 90 units (a miss sends no `0x1cd`; spell bolts skip the roll); monster armour A / (A + 10
   · D), at most 75 %; a curse lowers the resistance (`1 − (res − 23)`) instead of multiplying; penetration lowers a
   positive resistance to 0 at most (`base_reduce_enemy_*_resistance_%`).
+- An attack gem's hit by type (COMBAT-01, `MitigateAttack`): after the crit and the conditional more the hit is split by
+  its conversion, armour takes its share of the physical part only and each other part meets its own resistance, once.
+  Leech and the attack's ailments come from the parts left, and the ailments' ticks are not resisted again.
 - Spell ailments on monsters: shock chance × 25 % and ignite × 20 % of the hit's share (about 4× and 5× fewer), chill
   100 × share, at most 50 %; ignite, bleed and poison from the hit before mitigation, resisted as damage over time.
 - The player's defences: evasion (the same formula, entropy, spells evadable), block (the shield's Block × (1 +
@@ -6433,9 +6452,9 @@ durations, the chill and shock durations); ResistancePenaltyPerAreaLevel (0 to l
   32 against the base evasion 7, and the player's against monster evasion 24, both hit 100 %).
 
 **Not done.** The passives' and items' added, increased and more damage on attacks (wave 101's
-`Game_POE2_PASSIVE_DAMAGE` covers the passives' increased damage), conversion and gain as per type (the hit is one
-number), spell crits, monster crits (+30 %), deflection (no deflection rating summed), armour against elemental damage
-(`armour_%_applies_to_*`), the monster ailment threshold from DefaultMonsterStats instead of maximum life, the ailment
+`Game_POE2_PASSIVE_DAMAGE` covers the passives' increased damage), conversion and gain as per type for spells (the
+hit is one number) and for a warcry's gained fire (a multiplier), spell crits, monster crits (+30 %), deflection (no
+deflection rating summed), armour against elemental damage (`armour_%_applies_to_*`), the monster ailment threshold from DefaultMonsterStats instead of maximum life, the ailment
 durations on monsters (the data says chill and shock 8 s against non-players, the server keeps 2 s and 4 s, the wiki
 says 4), accuracy, evasion and armour multipliers per variety, and the 50 % monster damage scale
 (`Game_POE2_MONSTER_DAMAGE`; consider 100 once the rules are live).
@@ -9763,7 +9782,7 @@ then scales by the sum of local increases and quality. Physical weapon damage ro
   plus its total range. On build 27491293 the minimum and maximum keys from Stats are cold `0x100/101`, fire
   `0x104/105`, lightning `0x108/109`, chaos `0x10c/10d`, physical `0x110/111` and total `0x290/291`.
   Supports process those damage types individually before the server sums the hit range.
-- On Echo of Kalandra, socketed jewels contribute global modifiers. The sword's own rolls grant extra fire per Ruby,
+- On the unique sword, socketed jewels contribute global modifiers. The sword's own rolls grant extra fire per Ruby,
   cold per Sapphire and lightning per Emerald. The model treats Diamond's “each Damage Types” as all five types
   including physical. This interpretation still needs a live comparison. With 150% increased physical damage,
   a Ruby and an Emerald at 10% each, `JewelStatsPoe2Tests` expects 160–298 physical plus 16–30 fire and 16–30 lightning.
@@ -10287,7 +10306,9 @@ which component calls it was not traced.
   timer).
 
 **The server's fight** (`InstanceSessionPoe2.Bosses.cs`; numbers ours unless said):
-1. *Placement* (Gateway): each boss of the area's row not killed in this instance, at the next `mapboss` point; unique
+1. *Placement* (Gateway, `Poe2Bosses.Place`): each boss of the area's row at the next `mapboss` point, one the row names
+   several times (the Red Vale's three Rust Kings) at as many, each with an id of its own; the kill is remembered by it
+   for the instance, and the killed one's point stays empty unless another boss had none (a second form). Unique
    (wave 66); its Actor list holds every skill of bosses.json in order (ids `0x102` + k), the first with the melee's
    numbers, so any action names a skill the client knows. A script's `Adds` and `NextVariety` are created as dormant
    monsters at the boss's cell (their types registered on entering, the objects sent when woken).

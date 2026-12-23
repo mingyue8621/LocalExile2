@@ -36,61 +36,16 @@ The contributor reported the live Ranger and reward results. Integration checks 
 for the reward, shop, held shots, collision and steering, plus a read-only client layout check.
 Run `python -B scripts/re/poe2/test_patch_position.py` to check the helper against synthetic fixtures.
 
-## Try Echo of Kalandra
-
-Live checks on Steam build **27491293** covered equipping the sword, casting its level 20 Reflection,
-sword attacks and inserting and removing jewels. Use a disposable local character with a working 1.0 client
-and Gateway. This repository does not supply a configured Steam client or a prebuilt character.
-
-### Get the sword
-
-1. [Generate the matching tables and unique catalogue](#generate-a-private-trial-dataset).
-   Check the Gateway's active `data/poe2/` directory. It needs `uniques.json` with **Echo of Kalandra**,
-   `item-types.json` with the Primordial Blade and `gems.json` with `ReflectionPlayer`.
-   The server reads from the repository root. Generating a trial stage alone leaves the active files unchanged.
-2. To give the sword to a test character, set `$env:Game_POE2_UNIQUE = 'Echo of Kalandra'` in the Gateway's
-   PowerShell session before starting it. Leave a contiguous 2 × 4 space in the backpack and enter an area.
-   The switch checks the backpack at each area entry, so it can give another copy after the first is equipped.
-   Clear it with `$env:Game_POE2_UNIQUE = $null` and restart the Gateway after the test.
-3. Check the displayed requirements. The test blade required level 90, 84 Strength and 84 Dexterity.
-   Equip the identified unique in the active main hand with the off hand empty.
-   A regular Primordial Blade has jewel sockets but grants no Reflection.
-
-### Use Reflection and the sockets
-
-- Select a skill-bar slot and assign **Reflection** from the skill picker. No separate Reflection gem is needed.
-  In a combat area, aim at open ground near enemies and use the bound key or mouse button.
-  Let the cast finish. Recasting replaces the double, and removing the sword or switching away dismisses it.
-- To see the double attack, equip a compatible sword melee skill gem such as **Perforate** and keep mana available.
-  It spends the owner's mana. With no eligible attack gem, the double follows you.
-  For **Cyclone**, hold its assigned button to keep spinning and release it to stop.
-- For a jewel, pick it up and left-click an empty socket **on the blade**. With an empty cursor, right-click
-  the socketed jewel to take it out. The two Bejewelled sockets reject runes and soul cores.
-  The sword gains extra fire damage from Rubies, cold from Sapphires and lightning from Emeralds.
-  Diamonds grant all three. Compatible support gems go in **Reflection's own support sockets** in the Skills panel.
-  Server tests cover five support sockets and keeping their contents on the sword across reloads.
-  Placing supports in these sockets still needs a live client check.
-
-### If something is missing
-
-- If **the sword is missing**, check for free space and the Gateway's `PoE2 uniques` count.
-  A zero count means the unique catalogue did not load any entries. Check the file for the exact name.
-- If **Reflection is missing**, check identification, active weapon set and the matching skill table.
-  The weapon grants the skill independently of the tooltip text. Check the picker even if the grant line is absent.
-- If **the double only hits once**, the server currently models the first melee contact of a copied attack.
-  Some later stages and channel behaviour are incomplete.
-- The double uses the owner's class and visible gear.
-  On 1.0 the server requests the client's original `MirroredBladeEmerge` (468) and
-  `MirroredBladeMinionSurplusDeath` (470) clips. The [recorded Clearfell fight](https://youtu.be/MHzOqFWf6b4?t=33)
-  shows shards and a glass double during emergence. The character model then returns to its normal appearance.
-  A persistent glass treatment and dedicated Reflection sound remain unverified. The server adds neither
-  replacement audio nor substitute visual effects.
+The client exe that ships to an install must carry those patches: run
+`python -B scripts/re/poe2/patch_position.py data/poe2/PathOfExileSteam.patched.exe` (six sites: position, echo,
+action-lockstep, action-distance, action-never, stance) before copying it into the Steam install as
+`PathOfExileSteam_le2.exe`. An unpatched copy rubber-bands on walks and rolls in a straight line.
 
 ## Reproduce the offline tests
 
 Use the [offline checks](../GettingStarted.md#offline-checks) from a clean checkout. The contributor queue and proof for individual checks are in the [feature tracker](https://ehco.github.io/LocalExile2/).
 
-The PoE2-only Release build passed with no warnings. Core passed 2,079 tests, Data passed 137, and Gateway passed 44 offline. Enabling the private stage for Steam build 27491293 brought Gateway to 45 passed with no skips. The generator, walkmap and roadmap tools passed 69 Python tests. The archived 0.5.5 PoE2 profile passed the same offline suites. Rerun the checks for each change.
+The Release build passed with no warnings. Core passed 2,104 tests, Data passed 138, and Gateway passed 49 offline. Enabling the private stage for Steam build 27491293 brought Gateway to 50 passed with no skips. The generator, walkmap and roadmap tools passed 71 Python tests. The archived 0.5.5 PoE2 profile passed the same offline suites. Rerun the checks for each change.
 
 [LocalSessionPoe2Tests](../../tests/GameServer.Core.Tests/LocalSessionPoe2Tests.cs) exercises both directions of the
 login codec, character listing, Play, area entry, movement, inventory changes and rejoining. It uses synthetic
@@ -102,7 +57,7 @@ one reward, a scroll stays on the ground until picked up, and a stash deposit su
 [JewelSocketsPoe2Tests](../../tests/GameServer.Core.Tests/JewelSocketsPoe2Tests.cs) exercises jewel insertion and
 removal on a Primordial Blade in the main hand and backpack. It also checks rejected clicks and reloads a rolled jewel.
 [ReflectionPoe2Tests](../../tests/GameServer.Core.Tests/ReflectionPoe2Tests.cs) checks the innate skill, its supports,
-the double's attacks, Cyclone release, weapon changes and the two animation requests using synthetic data.
+the double's attacks and their contact times, Cyclone release, weapon changes and the two animation requests using synthetic data.
 
 The Bejewelled base implicit selects jewel sockets. A new Primordial Blade has two. To exercise the server path,
 pick up a jewel, place it in an empty socket, and remove it with the cursor empty. On build 27491293, the socket
@@ -149,6 +104,8 @@ so a standalone output override cannot overwrite an existing quest catalogue.
 
 On Steam build **27491293**, all 23 steps produced 27 JSON files. Build detection worked with `Game_POE2_BUILD` unset. The staged Clearfell round trip passed,
 and the seed-1 tile hashes for G1_town, G1_2 and G1_4 matched the values in the [level generation notes](re/011-level-generation.md).
+With `--later-acts --client-tables`, the generator produced 203 files in 26 steps. Regenerate older stages
+in a new folder for the Riverbank checks. They require quest definitions and the updated weapon stances.
 
 On Steam build **27353744**, the first 17 steps completed and produced 21 JSON files, including 52 server-object types.
 All 134 inventory definitions matched the installed table. The plain topology variant changes from 57 to 58.
@@ -246,17 +203,39 @@ Existing saved gems have no provenance and are preserved.
 The campaign exit and town portal require MillerDefeated with bosses enabled. Rejoining
 before the kill returns to the Riverbank. Characters with camp progress retain camp entry.
 Riverbank entry grants SamuelDyingWords for TheMiller stage 6 until the opening cinematic
-is implemented. With quest objects and the later NPC catalog enabled, the wounded man
-uses the spare default2 marker in the intro room. His interaction sets SamuelZombieAttackSeen.
+is implemented. For the wounded man, stage with `--later-acts`, set `Game_POE2_LATER_ACTS=1`
+on both servers and enable `Game_POE2_QUEST_OBJECTS=1` and `Game_POE2_LATER_OBJECTS=all`
+on Gateway. The default filter excludes his unverified layout on build 27491293.
+He uses the spare default2 marker in the intro room. His interaction sets SamuelZombieAttackSeen.
 The exact cinematic placement and synchronized stabbing animation remain unverified.
-Without campaign mode the
-standard development login still enters camp directly.
+Without campaign mode the standard development login still enters camp directly.
+
+On build 27491293, separate Auth and Gateway processes handled two logins each for a fresh
+campaign character and a character with the Miller reward already claimed. The first retained
+the introduction at the Riverbank. The second returned to camp with the reward flag intact.
+Both retained the moved inventory stack. These checks used disposable saves and simulated input.
+
+### Riverbank to Clearfell Encampment
+
+A gate transfer from G1_1 to G1_town uses the town room's walkable entrance1.
+The lumbermill transition is the exit object and can sit outside the walkable grid.
+A capture without this marker uses the waypoint arrival or the usual camp spawn.
+RealWorldPoe2Tests walks from the post-Miller landing to RenlyIntro and checks
+that no return transfer fires. Waypoint and portal travel retain their own rules.
 
 ## Run the Clearfell route
 
 The [real-map test](../../tests/GameServer.Gateway.Tests/RealWorldPoe2Tests.cs) uses the staged tables and the
 installed bundles. The commands assume the stage path above. If that path already exists, generate to a new one
-or use the existing stage after checking its manifest. Keep optional gameplay switches at their defaults.
+or check the existing stage against the installation first:
+
+```powershell
+python -B scripts/re/poe2/install_data.py --verify artifacts/poe2-trial
+```
+
+It stops on an unfinished or partial stage, missing files, another profile, or a Steam build other than the installed one.
+If Steam's `appmanifest_2694490.acf` is not in the library, or describes another folder, it says that the builds were not
+compared. The test applies the same rules before it plays a session. Keep optional gameplay switches at their defaults.
 
 ```powershell
 $env:Game_POE2_BUILD = '1.0'
@@ -270,8 +249,13 @@ walked to Clearfell, defeated a level-two monster in five attacks, collected fou
 to camp with 18 XP. The simulated character finished the fight with 86 of 100 life. The default monster filter
 skipped the Rotten Wolf variant with a Preload component. This run produced 99 monsters from 133 pack members.
 
+A second route in the same file goes from camp through Clearfell to the Grelwood (G1_4) and back, with wild areas from seeds
+1, 2 and 1234567890. It checks the exits against the level graph, the way to every NPC and waypoint except wall notices, the talk with Una at
+the Tree of Souls, and the layout, items, gold and experience on the way back after another seed was generated. Only one
+Clearfell monster is placed. A failure names the area and seed. [Some other seeds](re/011-level-generation.md#seeds-that-stop-the-generator) cannot be generated yet.
+
 These are server checks. Separate live checks on Steam build 27491293 covered login, the character list,
-Clearfell Encampment, movement and [sword combat](#try-echo-of-kalandra).
+Clearfell Encampment, movement and sword combat.
 The full route and quest progression still need live verification.
 
 ## Before a playable release
@@ -285,7 +269,11 @@ The full route and quest progression still need live verification.
    Compare with the older regression fixtures when they are available. Keep old saves backed up.
 4. Publish a compatibility claim only for builds with recorded live results. Preserve the 0.5.5 release separately.
 
-## Local Waypoint profile for PoE2
+## Optional Windows Waypoint profile
+
+This section applies to deployments that already have the external Waypoint launcher
+and a server batch file. A source checkout includes only the adapter. The build and
+server tests above run independently of this launcher.
 
 The Windows deployment uses Waypoint/Waypoint.exe with a sibling poe2.profile marker.
 Its server root is the parent of that folder. Build Waypoint/Waypoint.slnx in Release
@@ -294,6 +282,9 @@ and publish Waypoint/src/Waypoint for win-x64. Keep scripts/dev/live.ps1 and the
 Game_ settings from the batch file, fixes loopback ports 21265 and 6112 and starts only
 Auth and Gateway. Stop after disconnecting. It signals only processes from this root.
 Use the original console controls if you started with the batch file.
+
+Run Waypoint.exe --check to exercise the profile and temporary settings round trip.
+Use scripts/dev/live.ps1 -Action Check for server prerequisites without launching anything.
 
 The server build links the supplied itemquantity, itemrarity and autoidentify server
 sources from LocalExile-Mods. No other mod code is loaded. Gateway reads mods/poe2.json
@@ -307,13 +298,3 @@ identify rare drops only, save the following and restart the services.
 itemrarity uses the same multiplier format as itemquantity. Both scale existing bonuses
 before the PoE2 drop caps. Quest rewards are separate. Auto Identify includes rolled
 chest drops. The last saved configuration is kept as mods/poe2.json.bak.
-Run Waypoint.exe --check to exercise the profile and temporary settings round trip.
-Use scripts/dev/live.ps1 -Action Check for server prerequisites without launching anything.
-
-### Riverbank to Clearfell Encampment
-
-A gate transfer from G1_1 to G1_town uses the town room's walkable entrance1.
-The lumbermill transition is the exit object and can sit outside the walkable grid.
-A capture without this marker uses the waypoint arrival or the usual camp spawn.
-RealWorldPoe2Tests walks from the post-Miller landing to RenlyIntro and checks
-that no return transfer fires. Waypoint and portal travel retain their own rules.

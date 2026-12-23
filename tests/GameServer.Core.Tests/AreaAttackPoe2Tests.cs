@@ -87,6 +87,32 @@ public class AreaAttackPoe2Tests
     }
 
     [Fact]
+    public void Precise_ticks_apply_the_slam_landing_and_clear_the_recovery_deadline()
+    {
+        var session = InWorld();
+        session.Handle(UseAt(SlamId, 8, 0), 0);
+        session.Handle(Convert.FromHexString("01AC00"), .05);
+        session.DueTick(1.1);
+        Assert.Equal((205, 200), session.Walk.Cell(1.1));
+        Assert.True(session.PlayerDueAt(1.1) > 1.1);
+        var stop = InstanceMovementPoe2.DirectionMoveEcho(session.PlayerId, 0, 0, 205, 200);
+        Assert.Single(session.DueTick(1.7), m => m.SequenceEqual(stop));
+        Assert.Null(session.PlayerDueAt(1.7));
+        Assert.DoesNotContain(session.Tick(1.8), m => m.SequenceEqual(stop));
+    }
+
+    [Fact]
+    public void A_direction_stop_during_the_slam_keeps_its_landing()
+    {
+        var session = InWorld();
+        session.Handle(UseAt(SlamId, 8, 0), 0);
+        session.Handle(Convert.FromHexString("01AC00"), .05);
+        session.Handle(Convert.FromHexString("0063000000000000"), .1);
+        session.Tick(1.1);
+        Assert.Equal((205, 200), session.Walk.Cell(1.1));
+    }
+
+    [Fact]
     public void Clicking_after_landing_replaces_the_pending_slam_stop()
     {
         var session = InWorld();

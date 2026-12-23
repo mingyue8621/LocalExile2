@@ -26,6 +26,11 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
     private readonly ConcurrentDictionary<string, uint> _latest = new();
     private readonly ConcurrentDictionary<string, LoginLink> _links = new(StringComparer.OrdinalIgnoreCase);
 
+    // Which "resolve" last loaded each character, and each account's stashes (by character and account id). Logins of one
+    // account may overlap and a ticket stays valid after a newer one, so an earlier session can still send its snapshot.
+    private readonly Dictionary<Guid, ulong> _loads = [];
+    private ulong _lastLoad;
+
     public sealed record TicketInfo(string Character, ulong Instance, ushort Area, League? League, CharacterClass Class,
         int Level, Guid? CharacterId);
 
@@ -117,7 +122,35 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
         }
     }
 
+    /// <summary>The load generation the directory currently holds for a ticket's character: a save must carry it.</summary>
+    internal ulong GenerationForTicket(uint ticket)
+    {
+        lock (_loads)
+            return _tickets.TryGetValue(ticket, out var info) ? _loads.GetValueOrDefault(accounts?.FindCharacter(info.Character)?.Id ?? Guid.Empty) : 0;
+    }
+
     internal ControlResponse Handle(ControlRequest req)
+    {
+        if (accounts is null || req.Op is not ("resolve" or "set_items")) return Answer(req);
+        // Together with the read or the write itself: a save let through just before a load must be in what is loaded.
+        lock (_loads)
+        {
+            var character = _tickets.TryGetValue(req.Ticket, out var info) ? accounts.FindCharacter(info.Character) : null;
+            if (req.Op == "set_items" && character is not null
+                && (_loads.GetValueOrDefault(character.Id) != req.Session
+                    || (req.Stash is not null || req.GuildStash is not null) && _loads.GetValueOrDefault(character.AccountId) != req.Session))
+            {
+                Console.WriteLine($"[auth] {character.Name}: items of session {req.Session} refused, a newer session loaded them");
+                return new ControlResponse { Ok = false, Error = "a newer session loaded the character or its stash" };
+            }
+            var reply = Answer(req);
+            if (req.Op != "resolve" || !reply.Ok || character is null) return reply;
+            _loads[character.Id] = _loads[character.AccountId] = ++_lastLoad;
+            return reply with { Session = _lastLoad };
+        }
+    }
+
+    private ControlResponse Answer(ControlRequest req)
     {
         // A Gateway starting has no connections: whoever its last run had in an instance is gone, and a run that stopped
         // without closing them never sent "leave" (no ticket needed).
@@ -237,9 +270,7 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
             case "set_items":
             {
                 if (accounts is null) return new ControlResponse { Ok = false, Error = "no account store" };
-                var r = req.GuildStash is { } guildStash ? accounts.SetItemsAndGuildStash(info.Character, req.Items ?? [], req.Stash, guildStash)
-                    : req.Stash is { } stash ? accounts.SetItemsAndStash(info.Character, req.Items ?? [], stash)
-                    : accounts.SetItems(info.Character, req.Items ?? []);
+                var r = accounts.SetItems(info.Character, req.Items ?? [], req.Stash, req.GuildStash, req.Progress);
                 if (!r.Ok) return new ControlResponse { Ok = false, Error = r.Error.ToString() };
                 return new ControlResponse { Ok = true, Character = info.Character };
             }

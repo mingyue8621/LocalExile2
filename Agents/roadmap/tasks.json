@@ -35,8 +35,8 @@
     "test": "Poe2InventorySavesTests",
     "suite": "Gateway",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · Poe2InventorySavesTests.A_failed_first_write_stops_the_queued_guild_deposit_and_the_area_transfer (cancelled, faulted and rejected), A_send_that_throws_before_returning_a_task_is_one_reported_failure and Every_queued_snapshot_is_saved_in_order_before_the_area_transfer passed in the offline suite."
   },
   {
     "id": "SAVE-03",
@@ -57,8 +57,8 @@
     "needs": [
       "SAVE-02"
     ],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · LocalSessionPoe2Tests.A_vendor_trade_survives_a_rejoin_whole_or_not_at_all (buy, sell, sale window and buyback across saved, rejected, interrupted and lost-reply writes), LocalSessionPoe2Tests.A_retried_purchase_keeps_the_experience_and_stash_saved_since_the_failure and Poe2InventorySavesTests.A_trade_waits_for_the_older_gold_balance_and_a_lost_trade_stops_the_newer_one passed in the offline suites."
   },
   {
     "id": "SAVE-04",
@@ -77,8 +77,8 @@
     "test": "ItemSafetyPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · ItemSafetyPoe2Tests.A_unique_missing_from_the_catalogue_stays_in_the_save_and_comes_back_once (backpack, worn, stash and guild stash) and A_unique_whose_cell_was_used_meanwhile_comes_back_in_a_free_one passed in the offline suite."
   },
   {
     "id": "SAVE-05",
@@ -118,8 +118,8 @@
     "test": "ItemSafetyPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "With the bag and cursor filled while a flask and nine scrolls are on offer, cancel, goodbye and a disconnect each keep every item once in the save, through another move and another sale, and the items return with their quantities and quality once cells are free. Gold is unchanged. One defect fixed: a stack on offer returned only to a free cell, not onto a stack with room."
   },
   {
     "id": "SAVE-07",
@@ -137,8 +137,8 @@
     "test": "WeaponSetPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "Each swap was sent to Auth on its own connection, so a delayed earlier one could be stored last; reproduced on the unmodified Gateway method. The selection now waits in the character's save queue, in order and before an area transfer; a lost one is reported and the later writes go on. A rejoin after repeated, repeated-same and invalid selections loads the last set with the same hands, skills, stats and items."
   },
   {
     "id": "SAVE-08",
@@ -159,8 +159,8 @@
     "needs": [
       "SAVE-02"
     ],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "Overlapping sessions of one account are possible: each login gets its own ticket and older tickets stay valid. resolve numbers every load and Auth refuses set_items from a session once a newer one loaded the character or, with a stash, any character of its account. Poe2InventorySavesTestsOverlap runs both logins on Auth's ticket directory and a disposable SQLite store: a delayed personal or guild stash save no longer undoes a newer transfer, refused changes leave both characters and stashes consistent, and another account stays separate."
   },
   {
     "id": "SAVE-09",
@@ -196,8 +196,8 @@
     "test": "LootPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · LootPoe2Tests.A_stack_that_only_partly_fits_stays_whole_on_the_ground_until_a_cell_is_free and A_step_away_cancels_the_pickup_and_leaves_the_stack_for_a_later_click passed in the offline suite."
   },
   {
     "id": "ITEM-02",
@@ -215,8 +215,8 @@
     "test": "BenchesPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · BenchesPoe2Tests.Quality_and_a_socket_are_both_paid_once_and_saved_together and An_item_whose_reward_has_no_type_is_kept_whole_and_nothing_is_paid passed in the offline suite."
   },
   {
     "id": "ITEM-03",
@@ -389,8 +389,8 @@
     "test": "RealWorldPoe2Tests",
     "suite": "Gateway",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · RealWorldPoe2Tests.Walk_from_camp_through_Clearfell_to_the_Tree_of_Souls_and_back passed for wild seeds 1, 2 and 1234567890 with the private Steam build 27491293 stage."
   },
   {
     "id": "WORLD-02",
@@ -429,8 +429,8 @@
     "test": "TownPortalPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · TownPortalPoe2Tests.A_trip_through_the_portal_returns_once_to_its_own_instance and A_late_click_on_a_replaced_portal_back_leaves_the_new_one_open passed in the offline suite."
   },
   {
     "id": "WORLD-04",
@@ -607,8 +607,8 @@
     "test": "Act1QuestsPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 build 27491293 · Act1QuestsPoe2Tests.Campaign_exit_requires_the_Miller_kill and RealWorldPoe2Tests passed, including the town landing, reward gate, cutting and rejoin without a duplicate. Separate loopback logins preserved Riverbank progress on a fresh save and camp entry on a completed save. Live gameplay remains unverified."
   },
   {
     "id": "QUEST-02",
@@ -626,8 +626,8 @@
     "test": "RewardPickPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · RewardPickPoe2Tests.A_full_backpack_refuses_the_reward_until_a_cell_is_free, A_reopened_dialogue_offers_the_refused_reward_again_and_drops_the_old_choice and A_refused_reward_survives_a_new_login_and_a_paid_one_does_not_come_back passed in the offline suite."
   },
   {
     "id": "QUEST-03",
@@ -646,8 +646,8 @@
     "test": "Act1QuestObjectsPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · Act1QuestObjectsPoe2Tests.One_character_takes_the_three_artifacts_to_renly_and_the_spikes_to_the_tree, Renly_forges_nothing_while_any_artifact_is_missing and A_right_click_on_an_artifact_or_the_spikes_does_not_stand_in_for_renly_or_the_stakes passed in the offline suite."
   },
   {
     "id": "QUEST-04",
@@ -806,8 +806,8 @@
     "test": "ReflectionPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PoE2 1.0 · ReflectionPoe2Tests.Each_hit_of_the_copy_lands_at_the_contact_of_the_owners_own_attack_for_one_payment, The_copys_second_contact_checks_the_copy_and_its_target_again and The_copys_damage_is_the_hits_when_the_main_stat_set_deals_none passed in the offline suite."
   },
   {
     "id": "SKILL-02",
@@ -1022,8 +1022,8 @@
     "test": "SkillKindsPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PersistentTick fits the active persistent skills again in slot order against the Spirit pool and their present costs, and an equipment change asks for that on the next frame. SkillKindsPoe2Tests swaps a sceptre away at six pool sizes, keeps a dead minion from coming back, restores the sceptre three times with one skill switched off by hand, and raises a gem to a level that costs more. Not checked with a live client."
   },
   {
     "id": "SKILL-13",
@@ -1060,8 +1060,8 @@
     "test": "AttackEffectsPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "PlayerAttackRoll now only rolls the hit and the crit. MitigateAttack then takes armour off the physical part and each converted part's own resistance with penetration off the rest, once, and leech, ailments, their damage over time and culling use the parts left. AttackEffectsPoe2Tests compares physical, mixed and fully converted hits against armour and resistance, crits, leech, a miss, and unconverted damage at 161 support values. Not checked with a live client."
   },
   {
     "id": "COMBAT-02",
@@ -1239,8 +1239,8 @@
     "test": "PassiveRulesPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "CombatStatsLocked and PlayerStatBag now read the passives through PassiveModifiers, as the sheet does, so a weapon set node counts only while its set is in use. PassiveRulesPoe2Tests gives each set its own defence and charge stats beside a shared node, swaps twice within 0.25 seconds and compares the sheet, the combat stats, the defences and the charges at each step, and the charges of a kill after zero, one and two swaps. Not checked with a live client."
   },
   {
     "id": "BUILD-02",
@@ -1259,8 +1259,8 @@
     "test": "PassiveRulesPoe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "With the passive rules on, an allocation outside the graph or without a passive skill, on a third weapon set or with a choice its node does not offer is refused before anything changes. passives.py writes the choices from the client's PassiveSkillVariants. PassiveRulesPoe2Tests takes an attribute, another one for the same point, other nodes' choices and multiple choice options, refuses 17 wrong requests with the points, sheet and save unchanged, and covers missing data separately. Not checked with a live client."
   },
   {
     "id": "BUILD-03",
@@ -1382,8 +1382,8 @@
     "test": "BossesAct1Poe2Tests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "Each boss placement has its own id, which the kill callback reports and the instance remembers, and a killed boss's spot stays empty unless another boss had none. bosses.py keeps the Red Vale's three listings. BossesAct1Poe2Tests kills the middle of three Rust Kings, returns twice to the other two at their own points, clears them and finds three in a fresh instance. Generated 1.0 Red Vale levels have no mapboss point, so no Rust King is placed there yet. Not checked with a live client."
   },
   {
     "id": "BOSS-02",
@@ -1862,8 +1862,8 @@
     "test": "Poe2WireIdsTests",
     "suite": "Core",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "Paired the 1.0 client's builders and readers (Steam build 27491293, static) with the documented 0.5.5 layouts on both sides of 0x10b, 0x230, 0x2bb and 0x340. Three guesses were wrong, and so were the shifts of 0x23e-0x258 and from 0x359 up: the mystery box reveal, the alternate passive choose and confirm, the shop log and the window close had the wrong 1.0 id. Regressions cover both directions, the added ids and the split. Ranges no pair pins stay labelled uncertain. No live client was run."
   },
   {
     "id": "CLIENT-02",
@@ -1901,8 +1901,8 @@
     "test": "RealWorldPoe2Tests",
     "suite": "Gateway",
     "needs": [],
-    "done": false,
-    "proof": ""
+    "done": true,
+    "proof": "The private Gateway tests and install_data.py --verify compare the stage's manifest with the Steam build of the selected installation. An unfinished or partial stage, missing files, another profile or another build stops with the reason; a build that is not known is reported as not compared. Temporary-file tests cover matching, mismatched, partial and missing metadata in C# and Python. The Clearfell route passed with a private stage of build 27491293 and stopped on the same stage labelled 27353744."
   },
   {
     "id": "CLIENT-04",

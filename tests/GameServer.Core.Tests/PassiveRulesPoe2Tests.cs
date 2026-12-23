@@ -43,6 +43,8 @@ public class PassiveRulesPoe2Tests
         [C] = new(C, "c", "C", []),
         [D] = new(D, "d", "D", []),
         [W] = new(W, "w", "Weapon Master", []),
+        [T] = new(T, "t", "T", []),
+        [U] = new(U, "u", "U", []),
     }, respecPrices: [10]);
 
     static byte[] Allocate(ushort node, byte set = 0, ushort choice = 0) =>
@@ -153,6 +155,87 @@ public class PassiveRulesPoe2Tests
             [.. session.Sheet.Stats, (DamageKey, 0)]).First()));
     }
 
+    // A on the main tree, B on set I and D on set II: each its own defences and charge stats. The keys are made up.
+    const uint ArmourKey = 0x7001, EvasionKey = 0x7002, FireKey = 0x7003, ColdKey = 0x7004, PowerKey = 0x7005, DurationKey = 0x7006;
+    static readonly Poe2Passives SetNodes = new(new Dictionary<ushort, Poe2Passives.Node>
+    {
+        [A] = new(A, "a", "A", [("base_physical_damage_reduction_rating", ArmourKey, 100), ("max_power_charges", PowerKey, 1),
+            ("endurance_charge_on_kill_%", 0x7007, 100)]),
+        [B] = new(B, "b", "B", [("base_physical_damage_reduction_rating", ArmourKey, 200), ("base_fire_damage_resistance_%", FireKey, 30),
+            ("max_power_charges", PowerKey, 1), ("add_frenzy_charge_on_kill_%_chance", 0x7008, 100)]),
+        [D] = new(D, "d", "D", [("base_evasion_rating", EvasionKey, 500), ("base_cold_damage_resistance_%", ColdKey, 40),
+            ("max_power_charges", PowerKey, 3), ("power_charge_duration_+%", DurationKey, 100), ("add_power_charge_on_kill_%_chance", 0x7009, 100)]),
+    });
+    static readonly int[] SetAllocations = [A, B, D, Poe2Passives.EncodeWeaponSet(B, 1), Poe2Passives.EncodeWeaponSet(D, 2)];
+
+    static byte[] Swap(byte set) => new LoginWriter().U16(InstanceEquipmentPoe2.SwapWeaponSetId).U8(0).U8(set).ToArray();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]   // the sets of a save count without the rules too
+    public void The_sheet_the_defences_and_the_charges_follow_a_swap_inside_the_cached_stats_time(bool rules)
+    {
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: WarriorRow),
+            passives: SetAllocations, passiveNodes: SetNodes);
+        session.SetUpPassiveRules(Tree, rules);
+        session.Handle(AreaGenerated, 0);
+
+        // Every read is within CombatStatsSeconds of the first one, so only a swap can renew the stats.
+        const double first = 1, second = 1.1, third = 1.2;
+        Assert.True(third - first < InstanceSessionPoe2.CombatStatsSeconds);
+        SetOne(first);
+        session.Handle(Swap(1), second);
+        SetTwo(second);
+        session.Handle(Swap(0), third);
+        SetOne(third);
+
+        void SetOne(double now) => Check(now, armour: 300, evasion: 0, fire: 30, cold: 0, addedPower: 2, duration: 0);
+        void SetTwo(double now) => Check(now, armour: 100, evasion: 500, fire: 0, cold: 40, addedPower: 4, duration: 100);
+
+        void Check(double now, int armour, int evasion, int fire, int cold, int addedPower, int duration)
+        {
+            int Sheet(uint key) => session.Sheet.Stats.Where(s => s.Key == key).Sum(s => s.Value);
+            int Combat(string id) => session.CombatStats(now).GetValueOrDefault(id);
+            (int, int, int, int, int, int) expected = (armour, evasion, fire, cold, addedPower, duration);
+            Assert.Equal(expected, (Sheet(ArmourKey), Sheet(EvasionKey), Sheet(FireKey), Sheet(ColdKey), Sheet(PowerKey), Sheet(DurationKey)));
+            Assert.Equal(expected, (Combat("base_physical_damage_reduction_rating"), Combat("base_evasion_rating"),
+                Combat("base_fire_damage_resistance_%"), Combat("base_cold_damage_resistance_%"), Combat("max_power_charges"),
+                Combat("power_charge_duration_+%")));
+            Assert.Equal(armour, session.PlayerArmour(now));
+            Assert.Equal(Poe2CombatRules.PlayerBaseEvasion + evasion, session.PlayerEvasion(now));
+            Assert.Equal((fire, cold), (session.PlayerResistance(Poe2DamageType.Fire, now), session.PlayerResistance(Poe2DamageType.Cold, now)));
+
+            session.GainCharges(ChargeTypePoe2.Power, 20, now);
+            Assert.Equal(SkillChargesPoe2.BaseMaximum + addedPower, session.Charges(ChargeTypePoe2.Power, now));
+            double ends = now + SkillChargesPoe2.BaseSeconds * (100 + duration) / 100;
+            Assert.Equal(SkillChargesPoe2.BaseMaximum + addedPower, session.Charges(ChargeTypePoe2.Power, ends - 0.01));
+            Assert.Equal(0, session.Charges(ChargeTypePoe2.Power, ends + 0.01));
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 1, 0)]
+    [InlineData(1, 0, 1)]
+    [InlineData(2, 1, 0)]
+    public void A_kill_gives_the_charges_of_the_main_tree_and_the_set_in_use(int swaps, int frenzy, int power)
+    {
+        var variety = new Poe2Monsters.Variety("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", 1736, [.. MonsterObjectPoe2.BaseComponents]);
+        var zombie = new Poe2Monster(variety.Id, 1736, 2, new MonsterObjectPoe2(210, 200, 1, MonsterObjectPoe2.BaseComponents), variety);
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: WarriorRow,
+                Skills: Poe2StartingSkills.For(Poe2Classes.Of(CharacterClass.Warrior))),
+            monsters: [zombie], random: new Random(1), passives: SetAllocations, passiveNodes: SetNodes);
+        session.SetUpPassiveRules(Tree, true);
+        session.Handle(AreaGenerated, 0);
+        for (int i = 1; i <= swaps; i++) session.Handle(Swap((byte)(i % 2)), 0);
+
+        session.Handle(Convert.FromHexString("01A500000001020400FF08000010010000" + "00D2" + "000000C8"), 0);   // Punch
+        session.Handle(InstanceCombatPoe2Tests.Release, 0);
+        session.Tick(1);
+
+        Assert.Equal((1, frenzy, power), (session.Charges(ChargeTypePoe2.Endurance, 1), session.Charges(ChargeTypePoe2.Frenzy, 1),
+            session.Charges(ChargeTypePoe2.Power, 1)));
+    }
+
     [Fact]
     public void With_the_rules_an_unconnected_node_is_refused_and_a_path_in_order_is_taken()
     {
@@ -193,6 +276,171 @@ public class PassiveRulesPoe2Tests
         Assert.Empty(session.PassiveWeaponSets);
         Assert.Equal([], session.Handle(new LoginWriter().U16(InstancePassivesPoe2.AscendancyChoiceId).U8(0).U8(3).ToArray(), 0));
         Assert.Equal(0, session.AscendancyClass);
+    }
+
+    // Beside the start: an attribute node, a notable with choices (Formative Years), a multiple choice node, whose option is
+    // a node of its own, a node that adds choices to attribute nodes (Traveller's Wisdom) and NoRow, which the graph has
+    // without a passive skill.
+    const ushort Attribute = 400, Years = 401, Multiple = 402, OptionBeside = 403, Wisdom = 404, NoRow = 405;
+    // What the nodes with choices are allocated as: passive skills without a place in the graph.
+    const ushort Strength = 26297, Dexterity = 14927, MoreDamage = 46793, Blackguard = 19496, Nowhere = 9999;
+
+    static readonly Poe2PassiveTree ChoiceTree = new(new Dictionary<ushort, Poe2PassiveTree.Node>
+    {
+        [Root] = new(Root, [A, D, W, Attribute, Years, Multiple, Wisdom, NoRow]),
+        [A] = new(A, [Root]),
+        [D] = new(D, [Root]),
+        [W] = new(W, [Root], WeaponPoints: 100),
+        [Attribute] = new(Attribute, [Root]),
+        [Years] = new(Years, [Root]),
+        [Multiple] = new(Multiple, [Root, OptionBeside], MultipleChoice: true),
+        [OptionBeside] = new(OptionBeside, [Multiple], Option: true),
+        [Wisdom] = new(Wisdom, [Root]),
+        [NoRow] = new(NoRow, [Root]),
+    }, new Dictionary<ushort, IReadOnlyList<int>> { [Root] = [WarriorRow] });
+
+    static readonly Poe2Passives ChoiceNodes = new(new Dictionary<ushort, Poe2Passives.Node>
+    {
+        [A] = new(A, "a", "A", [("damage_+%", DamageKey, 10)]),
+        [D] = new(D, "d", "D", [("damage_+%", DamageKey, 500)]),
+        [W] = new(W, "w", "Weapon Master", []),
+        [Attribute] = new(Attribute, "attributes1", "Attribute", [], Attribute: true, Choices: [Strength, Dexterity]),
+        [Years] = new(Years, "years", "Formative Years", [], Choices: [Blackguard]),
+        [Multiple] = new(Multiple, "multiple", "Path Seeker", []),
+        [OptionBeside] = new(OptionBeside, "option", "Path of the Warrior", [("damage_+%", DamageKey, 3)]),
+        [Wisdom] = new(Wisdom, "wisdom", "Traveller's Wisdom", [], AttributeChoices: [MoreDamage]),
+        [Blackguard] = new(Blackguard, "blackguard", "Blackguard Training", [("damage_+%", DamageKey, 500)]),
+        [Strength] = new(Strength, "generic_attribute_strength", "Strength", [("base_strength", Poe2CharacterStats.Strength, 5)]),
+        [Dexterity] = new(Dexterity, "generic_attribute_dexterity", "Dexterity", [("base_dexterity", Poe2CharacterStats.Dexterity, 5)]),
+        [MoreDamage] = new(MoreDamage, "pathfinder_alternate_generic_attribute_damage", "Damage", [("damage_+%", DamageKey, 5)]),
+    });
+
+    static InstanceSessionPoe2 Choosing(List<IReadOnlyCollection<int>> saved, List<string> log, Poe2PassiveTree? tree = null, Poe2Passives? nodes = null)
+    {
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: WarriorRow),
+            onPassives: saved.Add, questPassivePoints: 9, passiveNodes: nodes ?? ChoiceNodes) { PassiveLog = log.Add };
+        session.SetUpPassiveRules(tree ?? ChoiceTree, true);
+        session.Handle(AreaGenerated, 0);
+        return session;
+    }
+
+    [Fact]
+    public void An_attribute_node_takes_an_attribute_and_later_another_for_the_same_point()
+    {
+        List<IReadOnlyCollection<int>> saved = [];
+        List<string> log = [];
+        var session = Choosing(saved, log);
+        var (strength, dexterity) = (session.Sheet.Strength, session.Sheet.Dexterity);
+
+        session.Handle(Allocate(Attribute, choice: Strength), 0);
+        Assert.Equal((strength + 5, dexterity, 8), (session.Sheet.Strength, session.Sheet.Dexterity, session.PassivePointsLeft));
+        Assert.Equal([Poe2Passives.Encode(Attribute, Strength)], saved[^1]);
+
+        session.Handle(Allocate(Attribute, choice: Dexterity), 0);
+        Assert.Equal((strength, dexterity + 5, 8), (session.Sheet.Strength, session.Sheet.Dexterity, session.PassivePointsLeft));
+        Assert.Equal([Poe2Passives.Encode(Attribute, Dexterity)], saved[^1]);
+        Assert.Empty(log);
+    }
+
+    [Fact]
+    public void Other_nodes_with_choices_multiple_choice_options_and_added_attribute_choices_are_taken()
+    {
+        List<string> log = [];
+        var session = Choosing([], log);
+
+        session.Handle(Allocate(Years, choice: Blackguard), 0);
+        Assert.Contains((DamageKey, 500), session.Sheet.Stats);
+        session.Handle(Allocate(Multiple), 0);
+        session.Handle(Allocate(OptionBeside), 0);   // costs no point
+        Assert.Contains((DamageKey, 503), session.Sheet.Stats);
+        session.Handle(Allocate(Wisdom), 0);
+        session.Handle(Allocate(Attribute, choice: MoreDamage), 0);
+        Assert.Contains((DamageKey, 508), session.Sheet.Stats);
+        Assert.Equal(5, session.PassivePointsLeft);
+        Assert.Empty(log);
+
+        // What Traveller's Wisdom adds is for attribute nodes only.
+        session.Handle(Allocate(Years, choice: MoreDamage), 0);
+        Assert.Equal("passive refused: node 401: 46793 is not one of its choices", Assert.Single(log));
+        Assert.Contains((DamageKey, 508), session.Sheet.Stats);
+    }
+
+    [Theory]
+    // Nodes: one nobody has, one with a passive skill but no place in the graph, one the graph has without a passive skill.
+    [InlineData(Nowhere, 0, 0, "not in the tree")]
+    [InlineData(Strength, 0, 0, "not in the tree")]
+    [InlineData(NoRow, 0, 0, "no passive skill")]
+    // Sets: there are two.
+    [InlineData(D, 3, 0, "no weapon set 3")]
+    [InlineData(D, 255, 0, "no weapon set 255")]
+    [InlineData(A, 3, 0, "no weapon set 3")]
+    // Choices: none for an ordinary or a multiple choice node, one of its own for a node that has them.
+    [InlineData(D, 0, Strength, "26297 is not one of its choices")]
+    [InlineData(A, 0, D, "103 is not one of its choices")]
+    [InlineData(Attribute, 0, 0, "0 is not one of its choices")]
+    [InlineData(Attribute, 0, D, "103 is not one of its choices")]
+    [InlineData(Attribute, 0, Attribute, "400 is not one of its choices")]
+    [InlineData(Attribute, 0, Nowhere, "9999 is not one of its choices")]
+    [InlineData(Attribute, 0, MoreDamage, "46793 is not one of its choices")]
+    [InlineData(Attribute, 1, Blackguard, "19496 is not one of its choices")]
+    [InlineData(Years, 0, 0, "0 is not one of its choices")]
+    [InlineData(Years, 0, Strength, "26297 is not one of its choices")]
+    [InlineData(Multiple, 0, OptionBeside, "403 is not one of its choices")]
+    public void An_unknown_node_a_wrong_set_or_a_foreign_choice_changes_nothing(int node, int set, int choice, string why)
+    {
+        List<IReadOnlyCollection<int>> saved = [];
+        List<string> log = [];
+        var session = Choosing(saved, log);
+        session.Handle(Allocate(W), 0);
+        session.Handle(Allocate(A, set: 1), 0);
+        byte[] before = TreeOf(session.Handle(Allocate(Attribute, choice: Strength), 0));
+        var state = State();
+
+        var reply = session.Handle(Allocate((ushort)node, (byte)set, (ushort)choice), 0);
+
+        // The tree goes back as it was, so the client undoes the click, and nothing else is sent.
+        Assert.Equal(before, Assert.Single(reply));
+        Assert.Equal(state, State());
+        Assert.Equal(new Dictionary<ushort, byte> { [A] = 1 }, session.PassiveWeaponSets);
+        Assert.Equal($"passive refused: node {node}: {why}", Assert.Single(log));
+
+        (int, int, int, string, string) State() => (saved.Count, session.PassivePointsLeft, session.WeaponSetPointsLeft,
+            string.Join(' ', session.Passives), string.Join(' ', session.Sheet.Stats));
+    }
+
+    [Fact]
+    public void Without_the_tree_or_the_passive_skills_only_what_is_known_is_checked()
+    {
+        // No tree: nothing says which nodes there are, so they are taken with their choice, on one of the two sets.
+        List<string> log = [];
+        var session = Choosing([], log, tree: Poe2PassiveTree.Empty);
+        session.Handle(Allocate(Nowhere, choice: D), 0);
+        Assert.Equal([Poe2Passives.Encode(Nowhere, D)], session.Passives);
+        session.Handle(Allocate(A, set: 3), 0);
+        Assert.Equal([Poe2Passives.Encode(Nowhere, D)], session.Passives);
+        Assert.Equal("passive refused: node 100: no weapon set 3", Assert.Single(log));
+
+        // The tree without the passive skills: the nodes and connections are checked, the choices cannot be.
+        log.Clear();
+        session = Choosing([], log, nodes: Poe2Passives.Empty);
+        session.Handle(Allocate(Attribute, choice: Strength), 0);
+        session.Handle(Allocate(Nowhere), 0);
+        session.Handle(Allocate(OptionBeside), 0);
+        Assert.Equal([Poe2Passives.Encode(Attribute, Strength)], session.Passives);
+        Assert.Equal(["passive refused: node 9999: not in the tree", "passive refused: node 403: not connected"], log);
+
+        // Passive skills from before their choices were written: the nodes are checked, the choices cannot be.
+        log.Clear();
+        session = Choosing([], log, nodes: new(new Dictionary<ushort, Poe2Passives.Node>
+        {
+            [Attribute] = new(Attribute, "attributes1", "Attribute", [], Attribute: true),
+            [Years] = new(Years, "years", "Formative Years", []),
+        }));
+        session.Handle(Allocate(Attribute, choice: Strength), 0);
+        session.Handle(Allocate(Years, choice: Blackguard), 0);
+        session.Handle(Allocate(NoRow), 0);
+        Assert.Equal([Poe2Passives.Encode(Attribute, Strength), Poe2Passives.Encode(Years, Blackguard)], session.Passives);
+        Assert.Equal("passive refused: node 405: no passive skill", Assert.Single(log));
     }
 
     [Fact]

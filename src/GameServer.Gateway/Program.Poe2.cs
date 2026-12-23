@@ -31,6 +31,8 @@ partial class Program
         public IReadOnlyList<SavedItem>? GuildStash { get; init; }
         /// <summary>The character's endgame Atlas (wave 105; null: none saved).</summary>
         public SavedAtlasPoe2? Atlas { get; init; }
+        /// <summary>Auth's number for this load, sent with every inventory save.</summary>
+        public ulong Session { get; init; }
     }
 
     // Game_POE2_TRACE=1 logs every decrypted client chunk (its first 48 bytes), to map new C→S messages.
@@ -140,7 +142,7 @@ partial class Program
                 Console.WriteLine($"[gateway] {remote} PoE2 opening: ticket=0x{opening.Ticket:x8} address=0x{opening.Address:x8} " +
                     $"digest={Convert.ToHexString(opening.Digest)} time={opening.Time} flag={opening.Flag}");
                 var ticket = await ResolvePoe2Ticket(remote, opening.Ticket);
-                inventorySaves = new(opening.Ticket, (request, token) => InstanceControl.CallAsync(request, ct: token), error =>
+                inventorySaves = new(opening.Ticket, Poe2InventorySaves.InSession(ticket.Session, (request, token) => InstanceControl.CallAsync(request, ct: token)), error =>
                 {
                     Console.WriteLine($"[gateway] {remote} inventory save failed ({error}), closing the session");
                     closed.Cancel();
@@ -263,12 +265,13 @@ partial class Program
                     passives: ticket.Passives, onPassives: nodes => _ = SavePoe2Passives(remote, opening.Ticket, nodes),
                     questPassivePoints: Poe2QuestPassivePoints, passiveNodes: Poe2PassiveNodes.Value,
                     gold: ticket.Gold == 0 ? Poe2StartingGold : ticket.Gold,
-                    onProgress: (experience, gold) => _ = SavePoe2Progress(remote, opening.Ticket, experience, gold),
+                    onProgress: inventorySaves.SaveProgress,
                     gems: Poe2GemsOn ? ticket.Gems : null, onGems: gems => _ = SavePoe2Gems(remote, opening.Ticket, gems), gemTable: Poe2GemTable.Value,
                     startingGem: grants.Socketed, startingUncutGem: grants.Uncut, items: ticket.Items, onItems: items => inventorySaves.Save(items),
                     startingFlasks: Poe2FlasksOn,
                     skillSlots: ticket.SkillSlots, onSkillSlots: slots => _ = SavePoe2SkillSlots(remote, opening.Ticket, slots),
-                    weaponSet: ticket.WeaponSet, onWeaponSet: set => _ = SavePoe2WeaponSet(remote, opening.Ticket, set),
+                    weaponSet: ticket.WeaponSet, onWeaponSet: set => inventorySaves.SaveWeaponSet(set, error =>
+                        Console.WriteLine($"[gateway] {remote} weapon set not saved: {error}")),
                     mods: Poe2ModTable.Value,
                     // Lit checkpoints are the character's: this Gateway's copy, else the saved ones (set_checkpoints).
                     checkpoints: Poe2Checkpoints.GetValueOrDefault(Poe2CheckpointKey(ticket.Character, area, instance))
@@ -292,6 +295,7 @@ partial class Program
                     stashLayouts: Poe2StashLayoutTable.Value)
                 {
                     StashLayouts = Poe2StashLayoutTable.Value,
+                    OnTrade = inventorySaves.SaveTrade,
                     // The walk values for the client's monster path search (Poe2Pathfinder; Game_POE2_MONSTER_CLIENT_PATH).
                     WalkArea = layout.Cells is { } walkCells ? Poe2Pathfinder.Area.FromGrid(walkCells, layout.Width, layout.Height) : null,
                     RecreateCheckpoints = Poe2CheckpointRecreate,
@@ -313,7 +317,7 @@ partial class Program
                     ContagionDebuffVisual = Environment.GetEnvironmentVariable("Game_POE2_CONTAGION_DEBUFF") == "1",
                     // The boss framework (wave 75): only with Game_POE2_BOSSES=1; the kills are kept per area instance.
                     BossTable = Poe2Bosses.Enabled ? Poe2BossTable.Value : Poe2Bosses.Empty,
-                    OnBossKilled = variety => Poe2BossDied(remote, Poe2ChestKey(area, instance), variety),
+                    OnBossKilled = boss => Poe2BossDied(remote, Poe2ChestKey(area, instance), boss),
                     // Wave 97: the Hooded One's "Travel East" (AreaTransitionTo G2_1) sends the player to Act 2.
                     QuestTravel = Environment.GetEnvironmentVariable("Game_POE2_QUEST_TRAVEL") == "1",
                     Benches = Poe2Benches.Enabled,   // wave 106: the Salvage Bench, Game_POE2_BENCHES=1
@@ -388,6 +392,8 @@ partial class Program
                 session.PassiveLog = line => Console.WriteLine($"[gateway] {remote} passives: {line}");
                 if ((Poe2PassiveRulesOn || Poe2AscendancyOn) && Poe2PassiveTreeTable.Value.Count == 0)
                     Console.WriteLine($"[gateway] {remote} no {Poe2PassiveTree.DefaultPath}: no tree connections or ascendancies (scripts/re/poe2/passive_tree.py)");
+                if (Poe2PassiveRulesOn && Poe2PassiveNodes.Value.Count > 0 && !Poe2PassiveNodes.Value.HasChoices)
+                    Console.WriteLine($"[gateway] {remote} {Poe2Passives.DefaultPath} lists no choices: they are not checked (run scripts/re/poe2/passives.py again)");
                 session.EndgameLog = line => Console.WriteLine($"[gateway] {remote} endgame: {line}");
                 session.CheckpointLog = line => Console.WriteLine($"[gateway] {remote} {line}");
                 session.VendorLog = line => Console.WriteLine($"[gateway] {remote} vendor: {line}");
@@ -467,13 +473,16 @@ partial class Program
                         && (session.LeaveAcknowledged || clock.Elapsed.TotalSeconds - since >= Poe2LeaveTimeout.TotalSeconds))
                     {
                         transferred = true;
-                        if (!await inventorySaves.Drain()) { reason = "inventory save failed"; break; }
-                        // Through a map's portal (wave 105): its own instance, made with the map's seed the first time.
-                        var entering = session.EnteringMap;
-                        var byPortal = session.LeavingByPortal;   // a town portal: its instance and arrival
-                        await TransferPoe2(remote, opening.Ticket, area, session.LeavingTo!.Value, session.LeavingAtWaypoint, keyring, Send,
-                            seed: entering is { Instance: 0 } ? entering.Seed : tourSeed, instance: entering?.Instance ?? byPortal?.Instance ?? 0,
-                            portal: byPortal);
+                        bool moved = await inventorySaves.TransferOnceSaved(() =>
+                        {
+                            // Through a map's portal (wave 105): its own instance, made with the map's seed the first time.
+                            var entering = session.EnteringMap;
+                            var byPortal = session.LeavingByPortal;   // a town portal: its instance and arrival
+                            return TransferPoe2(remote, opening.Ticket, area, session.LeavingTo!.Value, session.LeavingAtWaypoint, keyring, Send,
+                                seed: entering is { Instance: 0 } ? entering.Seed : tourSeed, instance: entering?.Instance ?? byPortal?.Instance ?? 0,
+                                portal: byPortal);
+                        });
+                        if (!moved) { reason = "inventory save failed"; break; }
                     }
                     unread = unread[rest..];
                     if (unread.Length >= 2 && !(Poe2Ids.TryFromWire((ushort)(unread[0] << 8 | unread[1]), out ushort framed)
@@ -526,7 +535,7 @@ partial class Program
                 (byte)Math.Clamp(resolved.WeaponSet, 0, 1), resolved.Stash ?? [], resolved.StashFolders ?? [],
                 resolved.ShopPoints, resolved.Microtransactions ?? [], resolved.Cosmetics ?? [], resolved.StashTabs ?? [],
                 resolved.MysteryBoxes ?? [], resolved.CharacterSlots, resolved.CharacterSlotBase, resolved.Checkpoints ?? [])
-            { Account = resolved.Account, Guild = resolved.Guild, GuildStash = resolved.GuildStash ?? [], Atlas = resolved.Atlas };
+            { Account = resolved.Account, Guild = resolved.Guild, GuildStash = resolved.GuildStash ?? [], Atlas = resolved.Atlas, Session = resolved.Session };
         Console.WriteLine($"[gateway] {remote} ticket 0x{ticket:x8} not resolved ({resolved.Error ?? "unknown area"}); " +
                           "Clearfell Encampment, seed 1, instance 1");
         return new(Poe2FallbackArea, 1, 1, "Exile", CharacterClass.Witch, 1, [], [], []);
@@ -620,13 +629,6 @@ partial class Program
     {
         var saved = await InstanceControl.CallAsync(new ControlRequest { Op = "set_skill_slots", Ticket = ticket, Values = [.. slots] });
         if (!saved.Ok) Console.WriteLine($"[gateway] {remote} skill bar not saved: {saved.Error ?? "no answer"}");
-    }
-
-    // The active weapon set goes to Auth ("set_weapon_set") after each swap (wave 48).
-    static async Task SavePoe2WeaponSet(string remote, uint ticket, byte set)
-    {
-        var saved = await InstanceControl.CallAsync(new ControlRequest { Op = "set_weapon_set", Ticket = ticket, WeaponSet = set });
-        if (!saved.Ok) Console.WriteLine($"[gateway] {remote} weapon set not saved: {saved.Error ?? "no answer"}");
     }
 
     // The account's whole list of stash folders goes to Auth ("set_stash_folders") at each change (wave 53).
@@ -735,14 +737,6 @@ partial class Program
     {
         var saved = await InstanceControl.CallAsync(new ControlRequest { Op = "set_passives", Ticket = ticket, Values = [.. nodes] });
         Console.WriteLine(saved.Ok ? $"[gateway] {remote} {nodes.Count} passives saved" : $"[gateway] {remote} passives not saved: {saved.Error ?? "no answer"}");
-    }
-
-    // The total experience and the gold go to Auth's account store at each change ("set_progress"; wave 29): the
-    // character comes back with both.
-    static async Task SavePoe2Progress(string remote, uint ticket, uint experience, uint gold)
-    {
-        var saved = await InstanceControl.CallAsync(new ControlRequest { Op = "set_progress", Ticket = ticket, Experience = experience, Gold = gold });
-        if (!saved.Ok) Console.WriteLine($"[gateway] {remote} experience {experience} and gold {gold} not saved: {saved.Error ?? "no answer"}");
     }
 
     // A kill's new level goes to Auth's account store (and the next tickets): the character comes back at that level

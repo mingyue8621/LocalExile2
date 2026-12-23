@@ -66,13 +66,15 @@ public class ClickMovePoe2Tests
             Assert.Single(joined.Handle(Convert.FromHexString("005C000000000000"), 1)));
     }
 
-    [Fact]
-    public void Held_cursor_redirects_until_release()
+    [Theory]
+    [InlineData("01AD002000290900")]
+    [InlineData("01AC00")]
+    public void Held_cursor_redirects_until_release(string release)
     {
         var s = Start();
         s.Handle(Click(10, 0), 0);
         s.Handle(Convert.FromHexString("01A900000000CD000000D220002909"), .5);
-        s.Handle(Convert.FromHexString("01AD002000290900"), .55);
+        s.Handle(Convert.FromHexString(release), .55);
         s.Handle(Convert.FromHexString("01A800000000140000000020002909"), .6);
         s.Tick(2);
         Assert.Equal((205, 210), s.Walk.Cell(2));
