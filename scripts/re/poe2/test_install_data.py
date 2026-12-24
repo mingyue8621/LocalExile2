@@ -15,11 +15,22 @@ import install_data  # noqa: E402
 
 
 class InstallDataTests(unittest.TestCase):
+    def test_unreadable_object_identifies_the_asset_and_stops_staging(self):
+        import monster_varieties
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(monster_varieties, "CACHE", folder), \
+                patch.object(monster_varieties, "fetch") as fetch:
+            Path(folder, "Metadata_Chests_Sample.ot").write_bytes(b"bad" + b"\xff\xfe")
+            with self.assertRaisesRegex(ValueError, "Metadata/Chests/Sample.ot as utf-8 at byte 3"):
+                monster_varieties.load(["Metadata/Chests/Sample"])
+            fetch.assert_called_once_with(["Metadata/Chests/Sample.ot"])
+
     def test_verified_build_needs_no_profile_override_and_unknown_build_stops(self):
         with patch.dict(os.environ, Game_POE2_BUILD=""), \
                 patch.object(sys, "argv", ["install_data.py", "--check"]), \
                 patch.object(install_data, "preflight", return_value=[]), \
-                patch.object(install_data, "steam_build", side_effect=["27491293", "unverified"]):
+                patch.object(install_data, "steam_build", side_effect=["27491293", "27643583", "unverified"]):
+            install_data.main()
             install_data.main()
             with self.assertRaisesRegex(SystemExit, "1.0 schema"):
                 install_data.main()
@@ -116,6 +127,59 @@ class InstallDataTests(unittest.TestCase):
                        for path in install_data.validate(data, step, "unknown")]
             self.assertEqual(outputs, ["poe2/monster-varieties-later.json", "poe2/monster-packs-later.json",
                                        "poe2/server-objects-later.json"])
+
+    def test_endgame_stage_requires_both_indexes_and_a_full_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "poe2").mkdir()
+            step = "monster_varieties_endgame"
+            (root / "poe2/monster-varieties-endgame.json").write_text("[1]")
+            with self.assertRaises(FileNotFoundError):
+                install_data.validate(root, step, "unknown")
+            (root / "poe2/monster-packs-endgame.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "Empty"):
+                install_data.validate(root, step, "unknown")
+            (root / "poe2/monster-packs-endgame.json").write_text('{"Test":[1]}')
+            self.assertEqual(install_data.validate(root, step, "unknown"),
+                             ["poe2/monster-varieties-endgame.json", "poe2/monster-packs-endgame.json"])
+            with patch.object(sys, "argv", ["install_data.py", "--endgame", "--through", "passives"]), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                install_data.main()
+
+    def test_late_boss_records_require_a_full_stage_and_nonempty_output(self):
+        with patch.object(sys, "argv", ["install_data.py", "--late-bosses", "--through", "passives"]), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            install_data.main()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "poe2/bosses-late.json"
+            path.parent.mkdir()
+            path.write_text("[]")
+            with self.assertRaisesRegex(ValueError, "Empty"):
+                install_data.validate(root, "bosses_late", "unknown")
+            path.write_text('[{"id":"Test"}]')
+            self.assertEqual(install_data.validate(root, "bosses_late", "unknown"), ["poe2/bosses-late.json"])
+
+    def test_optional_stages_are_independent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, args in enumerate([[], ["--later-acts"], ["--endgame"], ["--late-bosses"],
+                                      ["--later-acts", "--endgame"], ["--later-acts", "--endgame", "--client-tables", "--late-bosses"]]):
+                stage = Path(tmp) / str(n)
+
+                def generate(root, stage, steps, build):
+                    self.assertEqual("monster_varieties_endgame" in steps, "--endgame" in args)
+                    self.assertEqual("monster_varieties_later" in steps, "--later-acts" in args)
+                    self.assertEqual("bosses_late" in steps, "--late-bosses" in args)
+                    self.assertNotIn("POE2_ENDGAME", os.environ)
+                    (root / "data").mkdir()
+                    return []
+
+                with patch.dict(os.environ, Game_POE2_BUILD="1.0", POE2_ENDGAME="1"), \
+                        patch.object(sys, "argv", ["install_data.py", "--stage", str(stage), *args]), \
+                        patch.object(install_data, "preflight", return_value=[]), \
+                        patch.object(install_data, "steam_build", return_value="unknown"), \
+                        patch.object(install_data, "generate", generate):
+                    install_data.main()
 
     def test_quest_output_override_is_ignored_while_staging(self):
         with tempfile.TemporaryDirectory() as tmp:

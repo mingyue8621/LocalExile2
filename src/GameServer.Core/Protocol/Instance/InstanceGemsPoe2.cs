@@ -81,7 +81,7 @@ public static class InstanceGemsPoe2
     }
 
     /// <summary>The support sockets a cut skill gem has (PoE2 gems start with two; Jeweller's Orbs, not modelled, add
-    /// up to five). White: the Sockets component's colour 4, which takes any gem.</summary>
+    /// up to five). Their code is <see cref="Poe2Items.SupportSocketColour"/>.</summary>
     public const int SupportSocketCount = 2;
 
     /// <summary>Stats key of <c>mana_cost</c> (Stats row 10945 + 1, virtual) and <c>base_mana_cost</c> (10946 + 1) on
@@ -108,6 +108,7 @@ public static class InstanceGemsPoe2
         return combat with
         {
             Mana = m.Cost(combat.Mana),
+            ManaPerMinute = m.Cost(combat.ManaPerMinute),
             Hits = [.. (combat.Hits.Count > 0 ? combat.Hits : [new Poe2Gems.Hit(0, 0)]).Select(h => h with
             {
                 Radius = (int)Math.Round(h.Radius * radius, MidpointRounding.AwayFromZero),

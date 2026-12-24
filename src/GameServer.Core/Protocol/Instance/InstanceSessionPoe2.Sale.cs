@@ -22,7 +22,10 @@ public sealed partial class InstanceSessionPoe2
     public int SaleGold { get { lock (_lock) return SaleTotal(); } }
 
     private int SaleTotal() => _saleDisenchant ? 0 : _saleMine?.Items.Sum(e =>
-        _itemTypesByHash.GetValueOrDefault(e.Item.TypeHash) is { } type ? Poe2Shops.SellPrice(e.Item, type, _modTable) : 0) ?? 0;
+        _itemTypesByHash.GetValueOrDefault(e.Item.TypeHash) is { } type ? SellPrice(e.Item, type) : 0) ?? 0;
+
+    // The revision of "Your Offer" that the vendor's offer was made for (Quote).
+    private uint _saleQuoted;
 
     // Una's "Disenchant Items" (wave 71): the offer is paid in shards (Poe2Shops.Disenchant), not gold.
     private bool _saleDisenchant;
@@ -35,9 +38,11 @@ public sealed partial class InstanceSessionPoe2
         [.. (_saleMine?.Items ?? []).Select(e => Poe2Shops.Disenchant(e.Item)).Where(d => d.ShardId is not null && d.Count > 0)
             .GroupBy(d => d.ShardId!).Where(g => _itemTypes.ContainsKey(g.Key)).Select(g => (_itemTypes[g.Key], g.Sum(d => d.Count)))];
 
+    // Direct offers, dragging an item to the grid and accepting the trade must all preserve unknown sockets.
     private bool CanSell(Item item, Poe2Items.ItemType type) =>
-        _saleDisenchant ? Poe2Shops.Disenchant(item) is { ShardId: { } id, Count: > 0 } && _itemTypes.ContainsKey(id)
-            : Poe2Shops.SellPrice(item, type, _modTable) > 0;
+        !item.HasUnresolvedSocket && (_saleDisenchant
+            ? Poe2Shops.Disenchant(item) is { ShardId: { } id, Count: > 0 } && _itemTypes.ContainsKey(id)
+            : SellPrice(item, type) > 0);
 
     // Each sale's offers get new inventory ids (a sale after an accepted one in the same window is a new trade).
     private uint _saleCount;
@@ -105,6 +110,7 @@ public sealed partial class InstanceSessionPoe2
     private IEnumerable<byte[]> Quote()
     {
         if (_saleTheirs is not { } theirs) yield break;
+        _saleQuoted = _saleMine!.Revision;
         foreach (var e in theirs.Items.ToList()) yield return theirs.Remove(e.Id)!;
         if (_saleDisenchant)
         {
@@ -123,11 +129,14 @@ public sealed partial class InstanceSessionPoe2
     // C→S 0xd7 (Accept, with the revision of the vendor's offer the client saw) or 0xd2 with a non-zero answer: the
     // offered items are sold for the gold quoted (a quote is sent on every change, so it is the one shown), S→C 0xda
     // ends the trade. With the buy window open the window stays and a new sale opens on it; otherwise the dialogue
-    // ends (as PoE1's server: the client is still talking to the NPC). An empty offer is not sold. The revision is not
-    // checked: the NPC's offer is only ever the current quote.
-    private IReadOnlyList<byte[]> AcceptSale()
+    // ends (as PoE1's server: the client is still talking to the NPC). An empty offer is not sold. An Accept of an
+    // earlier quote (sent before the client had the last change), or of one that "Your Offer" changed under (a currency
+    // used on an offered item), sells nothing: the quote goes out again, with a new revision. 0xd2 names no revision
+    // (`shown` null) and takes the last quote.
+    private IReadOnlyList<byte[]> AcceptSale(uint? shown = null)
     {
         if (_saleMine is not { } mine || mine.Items.Count == 0) return [];
+        if (mine.Revision != _saleQuoted || (shown is { } revision && revision != _saleTheirs!.Revision)) return [.. Quote()];
         // Revalidate every item on acceptance. The quote omits ineligible items, but accepting clears the entire grid.
         if (mine.Items.Any(e => _itemTypesByHash.GetValueOrDefault(e.Item.TypeHash) is not { } type || !CanSell(e.Item, type)))
             return [];
@@ -135,9 +144,7 @@ public sealed partial class InstanceSessionPoe2
         {
             // The shards go to the main inventory; without room for them nothing is disenchanted (wave 71).
             var shards = DisenchantTotal();
-            var stacks = shards.SelectMany(s => Enumerable.Repeat(((byte)s.Type.Width, (byte)s.Type.Height),
-                (s.Count + Math.Max(1, s.Type.MaxStack) - 1) / Math.Max(1, s.Type.MaxStack))).ToArray();
-            if (!_mainInventory.CanHold(null, stacks)) return [];
+            if (!HasRoomFor(shards)) return [];
             (_saleMine, _saleTheirs) = (null, null);
             var given = new List<byte[]>();
             foreach (var (type, count) in shards)
@@ -147,12 +154,27 @@ public sealed partial class InstanceSessionPoe2
             return [.. given, InstanceNpcsPoe2.TradeClose(0, accepted: true), .. EndDialogue()];
         }
         int total = SaleTotal();
-        _gold = (uint)Math.Min(uint.MaxValue, (ulong)_gold + (ulong)total);
+        if (total > uint.MaxValue - _gold) return [];   // leave the offer intact until the entire quote fits
+        _gold += (uint)total;
+        // Each item goes to the Buyback list as a quick sale does, at its own part of the total: what the quote drops by
+        // when it leaves the offer.
+        var bought = new List<SoldItem>();
+        foreach (var e in mine.Items.ToList())
+        {
+            mine.Remove(e.Id);
+            int left = SaleTotal();
+            bought.Add(new(e.Item, _itemTypesByHash[e.Item.TypeHash], total - left));
+            total = left;
+        }
         (_saleMine, _saleTheirs) = (null, null);
         TradeChanged();
-        byte[][] sold = [GoldMessage(), InstanceNpcsPoe2.TradeClose(0, accepted: true)];
+        byte[][] sold = [GoldMessage(), .. RememberSold(bought), InstanceNpcsPoe2.TradeClose(0, accepted: true)];
         return _shop.Count > 0 ? [.. sold, .. OpenSale(_saleNpc)] : [.. sold, .. EndDialogue()];
     }
+
+    // Whether the main inventory takes all of a payout in currency: on its stacks with room, then in free cells.
+    private bool HasRoomFor(IEnumerable<(Poe2Items.ItemType Type, int Count)> payout) =>
+        _mainInventory.CanAdd(payout.Select(p => (p.Type.Hash, p.Type.Width, p.Type.Height, p.Type.MaxStack, p.Count)));
 
     // Closes an open sell window unsold: every offered item goes back to the main inventory (to the cursor when the
     // inventory has no room and the hand is free; with neither it stays in the save, as offered items are saved in the

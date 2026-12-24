@@ -82,7 +82,7 @@ public sealed partial class InstanceSessionPoe2
         return new Item(gem.Hash, type?.Components ?? fallback, type?.VisualIdentity ?? 0) { GemExperience = gem.ItemExperience(level) };
     }
 
-    // The gem of a slot as an item of the skill slots inventory, with its support sockets (white) and the supports in
+    // The gem of a slot as an item of the skill slots inventory, with its support sockets and the supports in
     // them (each as its own item, the Sockets component's nested item data).
     private Item SlotItem(byte slot) => SlotItem(_gems[slot].Gem, _gems[slot].Level, _supports.GetValueOrDefault(slot));
 
@@ -91,7 +91,7 @@ public sealed partial class InstanceSessionPoe2
         var item = GemItem(gem, level, ["Base", "SkillGem", "Quality", "Sockets"]);
         return item with
         {
-            Sockets = [.. Enumerable.Range(0, InstanceGemsPoe2.SupportSocketCount).Select(i => new ItemSocket(SocketColour.White,
+            Sockets = [.. Enumerable.Range(0, InstanceGemsPoe2.SupportSocketCount).Select(i => new ItemSocket(Poe2Items.SupportSocketColour,
                 sockets is not null && sockets.TryGetValue(i, out var s) ? GemItem(s.Gem, s.Level, ["Base", "SkillGem", "Quality"]) : null))],
         };
     }
@@ -178,6 +178,7 @@ public sealed partial class InstanceSessionPoe2
         var messages = new List<byte[]>();
         if (from.Take(entry.Id, 1) is { } taken) messages.Add(taken);
         _gems[slot] = (gem, level);
+        _nextPersistentCheck = 0;
         _supports.Remove(slot);
         if (SocketItem(slot) is { } socketed) messages.Add(socketed);
         _player = _player with { Skills = [.. (_player.Skills ?? []).Where(s => s.Id != skill.Id), skill] };
@@ -196,12 +197,14 @@ public sealed partial class InstanceSessionPoe2
         if (uncut.Kind != Poe2Gems.SkillKind || _skillSlots.Find(gemItemId) is not { } target
             || !_gems.TryGetValue(target.X, out var socketed)) return [];
         byte slot = target.X;
-        int level = Math.Max(1, uncut.Tier);
-        if (level <= socketed.Level) return [];
+        int level = uncut.Tier;
+        // At() can fall back for a temporary equipment bonus. An upgrade must save a real base level.
+        if (level <= socketed.Level || !socketed.Gem.Levels.Any(row => row.GemLevel == level)) return [];
         var messages = new List<byte[]>();
         if (from.Take(uncutEntry.Id, 1) is not { } taken) return [];
         messages.Add(taken);
         _gems[slot] = (socketed.Gem, level);
+        _nextPersistentCheck = 0;  // reconcile this slot before an old resummon can fire
         if (_skillSlots.Replace(target.Id, SlotItem(slot)) is { } renewed) messages.Add(renewed);
         if (GemSkill(InstanceGemsPoe2.FirstGemSkillId + slot, InstanceGemsPoe2.HandOf(_player.Skills)) is { } skill)
         {
@@ -285,7 +288,7 @@ public sealed partial class InstanceSessionPoe2
         if (_gemTable.FindHash(entry.Item.TypeHash) is not { Kind: Poe2Gems.SkillKind or Poe2Gems.SpiritKind } gem) return [];
         byte? free = Enumerable.Range(0, InstanceGemsPoe2.SkillSlotCount).Select(s => (byte)s).FirstOrDefault(s => !_gems.ContainsKey(s), (byte)255) is var f && f != 255 ? f : null;
         if (free is not { } slot) return [];
-        int level = gem.LevelOf(entry.Item.GemExperience);
+        int level = gem.ItemLevel(entry.Item.GemExperience);
         var supports = SupportsOfItem(entry.Item);
         if (InstanceGemsPoe2.Skill(gem, EquippedLevel(gem, level), slot, InstanceGemsPoe2.HandOf(_player.Skills), [.. supports.Values]) is not { } skill) return [];
         if (_mainInventory.Take(entry.Id, 1) is not { } taken) return [];
@@ -326,7 +329,7 @@ public sealed partial class InstanceSessionPoe2
             || _gemTable.FindHash(held.Item.TypeHash) is not { } gem
             || gem.Kind is not (Poe2Gems.SkillKind or Poe2Gems.SpiritKind)) return [];
         byte slot = (byte)place.X;
-        int level = gem.LevelOf(held.Item.GemExperience);
+        int level = gem.ItemLevel(held.Item.GemExperience);
         var supports = SupportsOfItem(held.Item);
         var item = SlotItem(gem, level, supports);
         if (InstanceGemsPoe2.Skill(gem, EquippedLevel(gem, level), slot, InstanceGemsPoe2.HandOf(_player.Skills), [.. supports.Values]) is not { } skill) return [];
@@ -494,7 +497,7 @@ public sealed partial class InstanceSessionPoe2
     private IReadOnlyList<byte[]> GemFromInventoryToSlot(Poe2Inventory from, Poe2Inventory.Entry entry, Poe2Gems.Gem gem, byte slot)
     {
         if (from == _skillSlots || _gems.ContainsKey(slot) || _skillSlots.Items.Any(e => e.X == slot)) return [];
-        int level = gem.LevelOf(entry.Item.GemExperience);
+        int level = gem.ItemLevel(entry.Item.GemExperience);
         var supports = SupportsOfItem(entry.Item);
         var item = SlotItem(gem, level, supports);
         if (InstanceGemsPoe2.Skill(gem, EquippedLevel(gem, level), slot, InstanceGemsPoe2.HandOf(_player.Skills), [.. supports.Values]) is not { } skill) return [];

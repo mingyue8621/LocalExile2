@@ -17,7 +17,7 @@ public sealed partial class InstanceSessionPoe2
     public bool MerchantSales { get; init; } = true;
 
     /// <summary>The character's Sales History, kept by the Gateway across its area visits.</summary>
-    public Poe2MerchantLedger MerchantLedger { get; init; } = new();
+    public Poe2MerchantLedger MerchantLedger { get => field ?? VendorStocks.MerchantLedger; init; }
 
     /// <summary>The value a sale's record carries in its first u64 (read raw by the client, meaning not decoded): the
     /// Unix time in seconds by default.</summary>
@@ -63,8 +63,8 @@ public sealed partial class InstanceSessionPoe2
     /// The local buyer: every item of the Merchant's tabs whose note names a price (<see cref="InstanceAsyncTradePoe2.ParseNote"/>)
     /// is bought at that price. The item leaves its tab (0xde), the currency goes into the main inventory in stacks of the
     /// type's size (0xde; a sale whose currency does not fit waits, the item stays listed), the sale joins the Sales
-    /// History and the client is told (S→C 0x2e1, new). The Earnings tab the client draws for the currency (the seller's
-    /// currency stash, record type 0xcb) is not served: which inventory it shows is not decoded.
+    /// History and the client is told (S→C 0x2e1, new). Local sales pay only the backpack. The 1.0 Earnings
+    /// panel has no verified inventory binding (Agents/docs/poe2-merchant.md).
     /// </summary>
     private IReadOnlyList<byte[]> SellListed()
     {
@@ -73,10 +73,9 @@ public sealed partial class InstanceSessionPoe2
         foreach (var tab in _stashTabs.Where(IsMerchantTab))
             foreach (var entry in tab.Items.ToList())
             {
-                if (InstanceAsyncTradePoe2.ParseNote(entry.Item.Note) is not { } price || !_itemTypes.TryGetValue(price.TypeId, out var currency)) continue;
+                if (entry.Item.HasUnresolvedSocket || InstanceAsyncTradePoe2.ParseNote(entry.Item.Note) is not { } price || !_itemTypes.TryGetValue(price.TypeId, out var currency)) continue;
                 int per = Math.Max(1, currency.MaxStack);
-                var stacks = Enumerable.Repeat(((byte)currency.Width, (byte)currency.Height), (price.Amount + per - 1) / per).ToArray();
-                if (!_mainInventory.CanHold(null, stacks) || tab.Remove(entry.Id) is not { } removed) continue;
+                if (!HasRoomFor([(currency, price.Amount)]) || tab.Remove(entry.Id) is not { } removed) continue;
                 messages.Add(removed);
                 for (int left = price.Amount; left > 0; left -= per)
                     if (_mainInventory.Add(Poe2Items.Create(currency, Math.Min(left, per)), currency.Width, currency.Height, currency.MaxStack) is { } paid)

@@ -70,7 +70,7 @@ public sealed partial class InstanceSessionPoe2
     private double _portalCastUntil;   // presses before this are ignored (the cast's lock_cancelling end)
     private bool _portalEntered;
     private readonly List<(double At, uint Id)> _portalLists = [];
-    private (uint Id, (int X, int Y) Stop, double Arrive)? _portalWalk;
+    private (uint Id, (int X, int Y) From, (int X, int Y) Stop, double Start, double Arrive)? _portalWalk;
 
     /// <summary>The portal standing in this area for the player (its object id, cell, where it leads), or null.</summary>
     public (uint Id, int X, int Y, ushort LeadsTo)? TownPortal
@@ -137,12 +137,25 @@ public sealed partial class InstanceSessionPoe2
         if (LeavingTo is not null || _playerLife <= 0) return [];
         CancelAttack(now);
         CancelPickup(now);
+        CancelTalk(now);
+        CancelChestAction(now);
         var from = Walk.Cell(now);
         double dx = p.X - from.X, dy = p.Y - from.Y, distance = Math.Sqrt(dx * dx + dy * dy);
         double walk = Math.Max(0, distance - PortalReach);
         var stop = walk <= 0 ? from : ((int)Math.Round(from.X + dx * walk / distance), (int)Math.Round(from.Y + dy * walk / distance));
-        _portalWalk = (p.Id, stop, now + walk / _walkSpeed);
+        _portalWalk = (p.Id, from, stop, now, now + walk / _walkSpeed);
         return [InstanceSkillsPoe2.ActionStarted(PlayerId, from.X, from.Y, p.X, p.Y, use.SkillId, use.Flags, p.Id)];
+    }
+
+    // A move or another action drops the approach to a portal, the walk estimate where it has brought the player by now
+    // (as CancelPickup).
+    private void CancelPortalWalk(double now)
+    {
+        if (_portalWalk is not { } w || now >= w.Arrive) return;
+        double t = w.Arrive <= w.Start ? 1 : Math.Clamp((now - w.Start) / (w.Arrive - w.Start), 0, 1);
+        if (w.Stop != w.From)
+            Walk.Place((int)Math.Round(w.From.X + (w.Stop.X - w.From.X) * t), (int)Math.Round(w.From.Y + (w.Stop.Y - w.From.Y) * t), now);
+        _portalWalk = null;
     }
 
     private IEnumerable<byte[]> TownPortalTick(double now)
@@ -168,7 +181,7 @@ public sealed partial class InstanceSessionPoe2
         if (_portalWalk is { } w && now >= w.Arrive)
         {
             _portalWalk = null;
-            if (_portal is { } p && p.Id == w.Id)
+            if (_playerLife > 0 && _portal is { } p && p.Id == w.Id)
             {
                 Walk.Place(w.Stop.X, w.Stop.Y, now);
                 if (TakePortal(p) is { } change) yield return change;
@@ -212,7 +225,10 @@ public sealed partial class InstanceSessionPoe2
         var (x, y) = _walkable is { } walkable && !walkable(px + 3, py) ? (px, py) : (px + 3, py);
         var p = new StandingPortal(NewObjectId(), x, y, town.Hash, Back: false);
         _portal = p;
-        Poe2TownPortals.Set(PortalCharacter, new(_area.Hash, PortalInstance, x, y, town.Hash));
+        Poe2TownPortals.Set(PortalCharacter, new(_area.Hash, PortalInstance, x, y, town.Hash)
+        {
+            FromMap = MapRun is null ? null : new(MapRun),
+        });
         PortalLog?.Invoke($"town portal 0x{p.Id:x} opens at ({x}, {y}) of {_area.Id} instance {PortalInstance}, to {town.Id}");
         yield return InstanceProtocolPoe2.CreateObject(p.Id, InstanceEntities.ObjectTypeHash(PortalObjectPoe2.MetadataPath),
             new PortalObjectPoe2(x, y, TownPortalType, Look: PortalObjectPoe2.Opening).Blob());
@@ -231,7 +247,14 @@ public sealed partial class InstanceSessionPoe2
         {
             // Only the click that closes it goes through. A portal taken or replaced since it was shown here, also by one
             // in another instance of the same area, leads nowhere and leaves the character's new portal open.
-            if (p.Open is not { } open || !Poe2TownPortals.Close(PortalCharacter, open)) return null;
+            if (p.Open is not { } open) return null;
+            if (open.FromMap is not null || Poe2Areas.EndgameAreas.Any(a => a.Hash == open.Area))
+            {
+                if (!EndgameOn || EndgameCharacter is not { } who ||
+                    Poe2Endgame.TakePortal(who, fromTown: (PortalCharacter, open)) is not { } map) return null;
+                EnteringMap = map;
+            }
+            else if (!Poe2TownPortals.Close(PortalCharacter, open)) return null;
             (LeavingTo, LeavingAtWaypoint, LeavingByPortal) = (open.Area, false, new PortalTravel(open.Instance, (open.X, open.Y)));
             PortalLog?.Invoke($"back through the portal to 0x{open.Area:x4} instance {open.Instance} at ({open.X}, {open.Y}); the portal closes");
         }

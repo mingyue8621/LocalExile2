@@ -134,7 +134,7 @@ public sealed partial class InstanceSessionPoe2
     // The held channel and Flameblast's stages built so far.
     private SpellCast? _spellChannel;
 
-    // A spell held down: the listed ones, and any channelled gem the general rule plays (PlaysAsSpell).
+    // A spell held down: the listed ones, and any channelled gem the general rule plays (SkillDispatchPoe2.GeneralOf).
     private static bool IsChannel(SpellDef def) =>
         Poe2SpellKeys.Channels.Contains(def.EffectId) || def.Kind == SpellKind.Channel && !Poe2SpellKeys.All.Contains(def.EffectId);
 
@@ -1061,7 +1061,7 @@ public sealed partial class InstanceSessionPoe2
         if (MonsterAlive(i) && (part.Has("kill_enemy_on_hit_if_under_10%_life") || part.Has("spells_have_culling_strike")
             || c.Def.First.Has("kill_enemy_on_hit_if_under_10%_life") || c.Def.First.Has("spells_have_culling_strike"))
             && _monsterLife[i] * 10 <= SpellMaximumLife(i))
-            sent.AddRange(DamageMonsterQuietly(i, _monsterLife[i], now));
+            sent.AddRange(DamageMonster(i, _monsterLife[i], now, kill: true));
         if (MonsterAlive(i)) sent.AddRange(SpellApplyAilments(c, part, i, rolled, now));
         if (part == c.Def.Main && c.Def.Kind == SpellKind.Projectile && c.Def.DotPart is { } dotPart && dotPart != part && MonsterAlive(i))
             foreach (var (type, perSecond) in dotPart.Dot)

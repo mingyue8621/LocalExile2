@@ -61,9 +61,11 @@ public sealed partial class InstanceSessionPoe2
     private IEnumerable<byte[]> DropLoot(int monster, double now)
     {
         var m = _monsters[monster];
-        var context = Poe2Drops.ForMonster(m.Level, m.Rolled?.Rarity ?? m.Object.Rarity, m.Rolled, varietyId: m.VarietyId);
+        var context = Poe2Drops.ForMonster(m.Level, m.Rolled?.Rarity ?? m.Object.Rarity, m.Rolled, varietyId: m.VarietyId) with { AreaId = _area?.Id };
         // A waystone's map (wave 105): its mods' item quantity and rarity on every drop.
+        context = context with { Effectiveness = MonsterEffectiveness(monster) };   // and its monsters' effectiveness
         if (MapRun is { } run) context = context with { ItemQuantity = context.ItemQuantity + run.ItemQuantity, ItemRarity = context.ItemRarity + run.ItemRarity };
+        context = context with { WaystoneChance = MapRun?.WaystoneChance ?? 0 };
         var drops = Poe2Drops.Roll(new Poe2DropTables(_itemTypes, _gemTable, _modTable, Uniques), Mods.Apply(context), _random).Select(Mods.Prepare).ToList();
         // An Act 1 boss's quest item (wave 71), once: not while the character carries one or after using it.
         if ((Poe2Drops.BossQuestItem(_itemTypes, m.VarietyId, HadQuestItem) ?? LaterBossQuestItem(m.VarietyId)) is { } quest) drops.Add(quest);   // wave 103: Act 2/3's
@@ -84,6 +86,7 @@ public sealed partial class InstanceSessionPoe2
     private IReadOnlyList<byte[]> BeginPickup(uint id, UseSkillPoe2 use, double now)
     {
         CancelAttack(now);
+        CancelPortalWalk(now);
         var ground = _groundItems[id];
         var from = Walk.Cell(now);
         double dx = ground.GridX - from.X, dy = ground.GridY - from.Y, distance = Math.Sqrt(dx * dx + dy * dy);

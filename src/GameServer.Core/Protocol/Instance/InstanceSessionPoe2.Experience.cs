@@ -55,6 +55,7 @@ public sealed partial class InstanceSessionPoe2
         if (m.LevelStats is not { } stats || _playerLife <= 0) yield break;
         uint gain = Progression.MonsterExperience(stats.Experience, m.Variety?.ExperienceMultiplier ?? 100,
             MonsterRarity.Normal, _level, m.Level);
+        gain = WithEffectiveness(gain, monster);
         if (ProgressionRules) gain = Poe2ProgressionRules.WithHighLevelFactor(gain, _level);   // wave 107
         uint after = Progression.AddExperience(_experience, gain, _levelStarts);
         if (after == _experience) yield break;
@@ -66,7 +67,7 @@ public sealed partial class InstanceSessionPoe2
         var sheet = CurrentSheet();
         (_maximumLife, _maximumMana, _playerLife, _playerMana) = (sheet.MaximumLife, sheet.MaximumMana, sheet.MaximumLife, sheet.MaximumMana);
         (_maximumEnergyShield, _playerEnergyShield) = (sheet.MaximumEnergyShield, sheet.MaximumEnergyShield);
-        foreach (var statsMessage in InstanceCombatPoe2.PlayerStatsUpdate(PlayerId, sheet.Stats)) yield return statsMessage;
+        foreach (var statsMessage in InstanceCombatPoe2.PlayerStatsUpdate(PlayerId, WithSlow(sheet.Stats))) yield return statsMessage;
         yield return InstanceCombatPoe2.LifeUpdate(PlayerId, _maximumLife);
         if (_maximumEnergyShield > 0) yield return InstanceCombatPoe2.LifeUpdate(PlayerId, _playerEnergyShield, InstanceCombatPoe2.EnergyShieldPool);
         yield return InstanceCombatPoe2.LifeUpdate(PlayerId, _maximumMana, InstanceCombatPoe2.ManaPool);

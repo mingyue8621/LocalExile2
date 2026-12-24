@@ -7,6 +7,8 @@ Use a clean checkout and the .NET 10 SDK. Run from the repository root in PowerS
 ```powershell
 $env:Game_POE2_BUILD = '1.0'
 $env:LE2_STAGE = $null
+$env:LE2_LATER_SEEDS = $null
+$env:LE2_LATER_AREAS = $null
 dotnet build GameServer.slnx -c Release
 if ($LASTEXITCODE) { throw 'Build failed' }
 foreach ($suite in 'Core', 'Data', 'Gateway') {
@@ -15,7 +17,7 @@ foreach ($suite in 'Core', 'Data', 'Gateway') {
 }
 ```
 
-The suites cover shared server code as well as PoE2-specific classes. No game files or empty data folders are required. The only expected offline skip is the private map integration test. Use the [data generation and Clearfell guide](docs/poe2-1.0.md#generate-a-private-trial-dataset) to run it against a matching Steam installation.
+The suites cover shared server code as well as PoE2-specific classes. No game files or empty data folders are required. With `LE2_STAGE` unset, the Gateway suite reports 17 skips. The [data generation guide](docs/poe2-1.0.md#generate-a-private-trial-dataset) explains how to prepare a matching stage. Include [all optional inputs and the later-area audit](docs/poe2-1.0.md#run-the-complete-private-suite) to run every private check. A parameterized test can expand into several cases once its data is available.
 
 For data tools, walkmaps and contributor queue changes, run the following with Python 3.11 or newer. These tests use local synthetic inputs and simulated GitHub responses.
 

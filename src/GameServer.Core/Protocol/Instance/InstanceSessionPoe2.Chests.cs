@@ -79,10 +79,11 @@ public sealed partial class InstanceSessionPoe2
     private IReadOnlyList<byte[]>? UseOnChest(UseSkillPoe2 use, double now)
     {
         if (use.TargetId is not uint target || ChestIndex(target) is not int i) return null;
-        if (_chests[i].Opened) return [];
+        if (_chests[i].Opened || (_chests[i].Breakable && GemUnusable(use.SkillId, now))) return [];
         CancelAttack(now);
         CancelPickup(now);
         CancelTalk(now);
+        CancelPortalWalk(now);
         _held = null;
         var chest = _chests[i];
         var from = Walk.Cell(now);
