@@ -15,7 +15,7 @@ public class WeaponSetPoe2Tests
     static readonly Poe2Items.ItemType WoodenClub = new("Metadata/Items/Weapons/OneHandWeapons/OneHandMaces/FourOneHandMace1",
         2040, "Wooden Club", 1886603766, 2, 3, 1, 52869,
         ["Base", "LocalStats", "Mods", "AttributeRequirements", "Wieldable", "Weapon", "Quality", "Sockets"],
-        ItemClass: 12, Weapon: new(6, 10, 690, 13, 500), StartingClasses: [6], Attack: new(400, 400), Wieldable: 5, ClassName: "One Hand Mace");
+        ItemClass: 12, Weapon: new(6, 10, 690, 13, 500), StartingClasses: [6], Attack: new(400, 400), Wieldable: 5, ClassName: "One Hand Mace", Stance: 3);
     static readonly Poe2Items.ItemType Bow = new("Metadata/Items/Weapons/TwoHandWeapons/Bows/FourBow1", 2191, "Crude Bow",
         111853806, 2, 4, 1, 46436, ["Base", "Mods", "Weapon", "Sockets"], ItemClass: 13, Stance: 4,
         Weapon: new(6, 9, 833, 120, 500), Wieldable: 6, ClassName: "Bow");
@@ -28,6 +28,13 @@ public class WeaponSetPoe2Tests
 
     static readonly Poe2Classes.Row Warrior = Poe2Classes.Of(CharacterClass.Warrior);
 
+    // The ItemStances table the client's player ACTs use (the same rows as data/poe2/player-clips.json).
+    static readonly Poe2PlayerClips Clips = Poe2PlayerClips.Parse("""
+        {"stances":[["Claw",false,null],["Dagger",false,null],["Wand",false,null],["OneHandSword",false,null],
+         ["Bow",false,null],["Staff",false,null],["TwoHandSword",false,3],["TwoHandMace",false,3],
+         ["Quiver",false,null],["Shield",false,null]]}
+        """);
+
     static byte NoWeapon => InstanceSkillsPoe2.NoWeaponType;
 
     // A warrior as the Gateway builds one, with the club as the starting weapon in set I.
@@ -38,7 +45,7 @@ public class WeaponSetPoe2Tests
             Stats: [.. sheet.Stats, .. Poe2StartingSkills.MainHandStats(Warrior, WoodenClub)],
             Skills: Poe2StartingSkills.For(Warrior, WoodenClub), Visible: [Poe2Items.Visible(WoodenClub)]);
         var session = new InstanceSessionPoe2(player, itemTypes: Types, weapon: WoodenClub, items: items,
-            weaponSet: weaponSet, onWeaponSet: swaps is null ? null : swaps.Add) { SendEquipmentLook = true };
+            weaponSet: weaponSet, onWeaponSet: swaps is null ? null : swaps.Add) { SendEquipmentLook = true, PlayerClips = Clips };
         session.Handle(AreaGenerated, 0);
         return session;
     }
@@ -55,8 +62,8 @@ public class WeaponSetPoe2Tests
 
     static uint IdOf(InstanceSessionPoe2 s, Poe2Items.ItemType type) => s.MainInventory.Single(e => e.Item.TypeHash == type.Hash).Id;
 
-    static byte[] Records(InstanceSessionPoe2 s, (byte, byte) current, (byte, byte) one, (byte, byte) two) =>
-        InstanceSkillsPoe2.WeaponRecords(s.PlayerId, current, one, two);
+    static byte[] Records(InstanceSessionPoe2 s, (byte, byte) current, (byte, byte) one, (byte, byte) two, string stance) =>
+        InstanceSkillsPoe2.WeaponRecords(s.PlayerId, current, one, two, activeStance: stance);
 
     // The bow's hand type (ItemClasses row 13 + 1) and the club's (12 + 1).
     const byte BowType = 14, ClubType = 13, ShieldType = 27;
@@ -101,7 +108,7 @@ public class WeaponSetPoe2Tests
         var reply = session.Handle(Place(Weapon2), 0).ToList();
 
         Assert.Equal(Bow.Hash, session.Worn[Poe2Equipment.Weapon2Row].Single().Item.TypeHash);
-        Assert.Contains(reply, m => m.SequenceEqual(Records(session, (ClubType, NoWeapon), (ClubType, NoWeapon), (BowType, NoWeapon))));
+        Assert.Contains(reply, m => m.SequenceEqual(Records(session, (ClubType, NoWeapon), (ClubType, NoWeapon), (BowType, NoWeapon), "OneHandSword")));
         // The hands in use are the club's: no skill is made again, and the main hand's values stay the club's.
         Assert.DoesNotContain(reply, m => m[0] == 0x02 && m[1] == 0xfc);
         Assert.Equal(10, session.PlayerSkills.Single(s => s.Id == Poe2StartingSkills.PunchId).Stats!
@@ -118,7 +125,7 @@ public class WeaponSetPoe2Tests
         var reply = session.Handle(Swap(1), 0).ToList();
 
         Assert.Equal(InstanceEquipmentPoe2.ActiveWeaponSet(session.PlayerId, 1), reply[0]);
-        Assert.Equal(Records(session, (BowType, NoWeapon), (ClubType, NoWeapon), (BowType, NoWeapon)), reply[1]);
+        Assert.Equal(Records(session, (BowType, NoWeapon), (ClubType, NoWeapon), (BowType, NoWeapon), "Bow"), reply[1]);
         Assert.Equal(InstanceEquipmentPoe2.WeaponSetAnswered(), reply[^1]);
         Assert.Equal(1, session.WeaponSet);
         Assert.Equal([1], swaps);
@@ -130,7 +137,7 @@ public class WeaponSetPoe2Tests
         // And back: the club's hands and values again.
         var back = session.Handle(Swap(0), 0).ToList();
         Assert.Equal(InstanceEquipmentPoe2.ActiveWeaponSet(session.PlayerId, 0), back[0]);
-        Assert.Equal(Records(session, (ClubType, NoWeapon), (ClubType, NoWeapon), (BowType, NoWeapon)), back[1]);
+        Assert.Equal(Records(session, (ClubType, NoWeapon), (ClubType, NoWeapon), (BowType, NoWeapon), "OneHandSword"), back[1]);
         Assert.Equal(10, session.PlayerSkills.Single(s => s.Id == Poe2StartingSkills.PunchId).Stats!
             .Single(s => s.Key == Poe2StartingSkills.MainHandMaximumPhysicalDamage).Value);
         Assert.Equal([1, 0], swaps);
@@ -178,7 +185,8 @@ public class WeaponSetPoe2Tests
         // The hands, the look and the stats a swap to the last set sends are the same for both.
         Assert.Equal(SwappedAway(session, last), SwappedAway(again, last));
         var hands = last == 1 ? (BowType, NoWeapon) : (ClubType, ShieldType);
-        Assert.Contains(again.EnterWorld(), m => m.SequenceEqual(Records(again, hands, (ClubType, ShieldType), (BowType, NoWeapon))));
+        Assert.Contains(again.EnterWorld(), m => m.SequenceEqual(Records(again, hands, (ClubType, ShieldType), (BowType, NoWeapon),
+            last == 1 ? "Bow" : "OneHandSwordShield")));
     }
 
     static string[] Skills(InstanceSessionPoe2 s) => [.. s.PlayerSkills.OrderBy(k => k.Id).Select(k =>
@@ -197,7 +205,7 @@ public class WeaponSetPoe2Tests
 
         var reply = session.Handle(Swap(1), 0).ToList();
 
-        Assert.Equal(Records(session, (InstanceSkillsPoe2.UnarmedType, NoWeapon), (ClubType, NoWeapon), (InstanceSkillsPoe2.UnarmedType, NoWeapon)), reply[1]);
+        Assert.Equal(Records(session, (InstanceSkillsPoe2.UnarmedType, NoWeapon), (ClubType, NoWeapon), (InstanceSkillsPoe2.UnarmedType, NoWeapon), "Unarmed"), reply[1]);
         var punch = session.PlayerSkills.Single(s => s.Id == Poe2StartingSkills.PunchId);
         Assert.Equal(Poe2StartingSkills.PunchEffectsPerLevelRow, punch.EffectsPerLevelRow);
     }
@@ -239,7 +247,7 @@ public class WeaponSetPoe2Tests
         // a bow and a shield do not go together: the shield goes back to the inventory
         Assert.Contains(session.SavedItems, i => i.InventoryId == Main && i.TypeHash == Shield.Hash);
         var enter = session.EnterWorld().ToList();
-        Assert.Contains(enter, m => m.SequenceEqual(Records(session, (BowType, NoWeapon), (ClubType, NoWeapon), (BowType, NoWeapon))));
+        Assert.Contains(enter, m => m.SequenceEqual(Records(session, (BowType, NoWeapon), (ClubType, NoWeapon), (BowType, NoWeapon), "Bow")));
         // the main hand's values are the bow's
         Assert.Equal(9, session.PlayerSkills.Single(s => s.Id == Poe2StartingSkills.PunchId).Stats!
             .Single(s => s.Key == Poe2StartingSkills.MainHandMaximumPhysicalDamage).Value);

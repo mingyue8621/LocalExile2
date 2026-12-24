@@ -231,10 +231,11 @@ public sealed partial class InstanceSessionPoe2
                 break;
             case AttackShapePoe2.Slam:
             {
-                // As wave 30's: the first area at the weapon's reach, the later ones at the reach plus the gem's action
-                // distance plus a roll, where the player ends.
+                // As wave 30's: the first area at the weapon's reach, the later ones at the reach plus the gem's
+                // attack_maximum_action_distance_+ (AddedReach), where the player ends: the roll carries the player
+                // by that added distance, not by a guessed extra.
                 double weaponReach = weapon.Range / UnitsPerCell;
-                double far = (weapon.Range + (combat?.AddedReach ?? 0)) / UnitsPerCell + (hits.Count > 1 ? RollCells : 0);
+                double far = (weapon.Range + (combat?.AddedReach ?? 0)) / UnitsPerCell;
                 for (int k = 0; k < hits.Count; k++)
                 {
                     var (min, max) = AttacksPoe2.Damage(weapon, hits[k]);

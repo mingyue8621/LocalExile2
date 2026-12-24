@@ -272,11 +272,20 @@ def main():
         skill = active[e["ActiveSkill"]] if e["ActiveSkill"] is not None else None
         levels = []
         for level, gepl in sorted(per_level.get(e["_row"], {}).items()):
-            sets = [stat_rows.get((s, level)) for s in [e["StatSet"], *(e["AdditionalStatSets"] or [])]]
+            set_ids = [e["StatSet"], *(e["AdditionalStatSets"] or [])]
+            sets = [stat_rows.get((s, level)) for s in set_ids]
             if sets[0] is None and len(per_level[e["_row"]]) == 1 and len(by_set.get(e["StatSet"], [])) == 1:
                 sets[0] = by_set[e["StatSet"]][0]
             if sets[0] is None:
                 continue
+            # An effect's AdditionalStatSets may be defined only at gem level 1 (Falling Thunder's projectile set,
+            # Ice Nova's second set): the client still reads one stat-set reference per AdditionalStatSets entry at
+            # every level (its GE's count, not the level's rows), so the level-1 row stands in for a level without one.
+            # Without it the skill record is shorter than the client reads: "Buffer Underflow" on upgrading Falling
+            # Thunder to level 2, live 2026-12-23.
+            for i in range(1, len(sets)):
+                if sets[i] is None:
+                    sets[i] = stat_rows.get((set_ids[i], 1))
             rows = [s for s in sets if s is not None]
             values = combat(stat_sets, stat_ids, multipliers, [e["StatSet"], *(e["AdditionalStatSets"] or [])], sets, level_stats)
             values.update(attack_skill(e, skill, gepl_rows[gepl], skill_types, requirements)[0])

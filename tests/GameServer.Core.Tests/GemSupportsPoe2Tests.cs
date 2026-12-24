@@ -28,7 +28,8 @@ public class GemSupportsPoe2Tests
 
     static Poe2Gems.Gem Support(string id, int row, string name, uint hash, uint gepl, uint gesspl, Poe2Gems.Support values) =>
         new(id, row, name, hash, row - 3000, row - 3200, 1, Poe2Gems.SupportKind, 1, 100, 0, 0, new Poe2Gems.Effect(row - 3500, name, hash + 1, null, null),
-            [new Poe2Gems.Level(1, gepl, [gesspl], new Poe2Gems.Combat(0, 0, [new(0, 0)], 0, Support: values))]);
+            [new Poe2Gems.Level(1, gepl, [gesspl], new Poe2Gems.Combat(0, 0, [new(0, 0)], 0, Support: values)),
+             new Poe2Gems.Level(2, gepl, [gesspl], new Poe2Gems.Combat(0, 0, [new(0, 0)], 0, Support: values))]);
 
     static readonly Poe2Gems Table = new([RollingSlam, Brutality, MagnifiedArea], [UncutSupport]);
 
@@ -63,6 +64,12 @@ public class GemSupportsPoe2Tests
         Convert.FromHexString(GameServer.Core.Protocol.Poe2Build.Is100 ? "003800" + inventory.ToString("X8") + item.ToString("X8") + socket.ToString("X8") + "00FF0000" : "003900" + inventory.ToString("X8") + item.ToString("X8") + socket.ToString("X8") + "FF0000");
 
     static IEnumerable<string> Ids(IEnumerable<byte[]> messages) => messages.Select(m => Convert.ToHexString(m, 0, 2));
+
+    static byte[] GridPickUp(uint inventory, uint item) =>
+        Convert.FromHexString("002A00" + inventory.ToString("X8") + item.ToString("X8") + "000000");
+
+    static byte[] GridPlace(uint inventory, uint x, uint y) =>
+        Convert.FromHexString("002C00" + inventory.ToString("X8") + x.ToString("X8") + y.ToString("X8") + "00" + "0000");
 
     [Fact]
     public void The_socket_clicks_are_read()
@@ -164,7 +171,6 @@ public class GemSupportsPoe2Tests
         var session = InWorld(null, null, Brutality.Hash, RollingSlam.Hash);
         uint gem = session.SkillSlots.Single().Id;
 
-        Assert.Empty(session.Handle(Put(SkillSlots, gem, 0), 0));                      // nothing held
         session.Handle(Hold(session, RollingSlam.Hash), 0);
         Assert.Empty(session.Handle(Put(SkillSlots, gem, 0), 0));                      // a skill gem is not a support
         Assert.Empty(session.Handle(Take(SkillSlots, gem, 0), 0));                     // an empty socket
@@ -224,5 +230,181 @@ public class GemSupportsPoe2Tests
             Assert.Equal(new Poe2Gems.Support(120, 25, 0, 0), Poe2Gems.Load(path).FindRow(4100)!.Levels[0].Combat!.Support);
         }
         finally { File.Delete(path); }
+    }
+
+    // A right-click (0x70) on a skill gem in the main inventory equips it into the first free skill slot: the gem item
+    // leaves the bag (0xde), the skill slots get it (0xde), the Actor gets the skill (0x2f9) and the skill list is sent.
+    [Fact]
+    public void A_right_click_on_a_bag_skill_gem_equips_it_into_the_first_free_skill_slot()
+    {
+        var session = InWorld(null, [], RollingSlam.Hash);
+        var bag = session.MainInventory.Single();
+
+        var reply = session.Handle(Convert.FromHexString("007000" + MainInventory.ToString("X8") + bag.Id.ToString("X8")), 0);
+
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(reply));
+        Assert.Null(session.Held);
+        Assert.Empty(session.MainInventory);
+        var slot = session.SkillSlots.Single();
+        Assert.Equal(0, slot.X);
+        Assert.Equal(RollingSlam.Hash, slot.Item.TypeHash);
+        Assert.Equal([Poe2Gems.Encode(589, 1, 0)], session.Gems);
+        Assert.Contains(session.PlayerSkills, s => s.Id == InstanceGemsPoe2.FirstGemSkillId);
+    }
+
+    // Putting a held skill gem back into the skill slots: the gem panel's 0x39 click (socket field = skill slot, the
+    // empty slot's item id 0), a grid place naming an inventory the server does not know (the panel's own id), and a
+    // right-click (0x70) naming the gem from that unknown inventory.
+    [Fact]
+    public void A_held_skill_gem_goes_back_into_the_skill_slots_by_the_panel_click_an_unknown_grid_or_a_right_click()
+    {
+        var session = InWorld();
+        uint gem = session.SkillSlots.Single().Id;
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(session.Handle(GridPickUp(SkillSlots, gem), 0)));
+
+        var put = session.Handle(Put(SkillSlots, 0, 2), 0);        // 0x39 click: item 0, socket 2 -> skill slot 2
+
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(put));
+        Assert.Equal(2, session.SkillSlots.Single().X);
+        Assert.Equal([Poe2Gems.Encode(589, 1, 2)], session.Gems);
+        Assert.Null(session.Held);
+
+        // The same with a 0x2c grid place naming an inventory we do not know (the panel's own id).
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(session.Handle(GridPickUp(SkillSlots, session.SkillSlots.Single().Id), 0)));
+        var placed = session.Handle(GridPlace(255, 3, 0), 0);
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(placed));
+        Assert.Equal(3, session.SkillSlots.Single().X);
+        Assert.Equal([Poe2Gems.Encode(589, 1, 3)], session.Gems);
+
+        // And a right-click (0x70) naming the gem with that same unknown inventory takes it off.
+        var right = session.Handle(Convert.FromHexString("007000" + "000000FF" + session.SkillSlots.Single().Id.ToString("X8")), 0);
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(right));
+        Assert.Equal(RollingSlam.Hash, session.Held!.Item.TypeHash);
+        Assert.Empty(session.SkillSlots);
+
+        // The 0x39 panel click naming the main inventory instead of the skill slots places the held gem as well.
+        var putMain = session.Handle(Put(MainInventory, 0, 4), 0);
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(putMain));
+        Assert.Equal(4, session.SkillSlots.Single().X);
+        Assert.Equal([Poe2Gems.Encode(589, 1, 4)], session.Gems);
+    }
+
+    // The skill panel's gem goes back to the inventory with its supports and its level, survives a save and a reload,
+    // and goes back into a skill slot from the inventory with the same supports.
+    [Fact]
+    public void A_skill_gem_taken_from_the_skill_slots_keeps_its_supports_and_returns_with_them()
+    {
+        var session = InWorld(null, [Poe2Gems.Encode(589, 1, 0), Poe2Gems.EncodeSupport(4100, 2, 0, 1)]);
+        uint gem = session.SkillSlots.Single().Id;
+
+        var taken = session.Handle(GridPickUp(SkillSlots, gem), 0);
+
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(taken));
+        Assert.Empty(session.SkillSlots);
+        Assert.Empty(session.Gems);
+        Assert.Equal(RollingSlam.Hash, session.Held!.Item.TypeHash);
+        Assert.Equal(Brutality.Hash, session.Held!.Item.Sockets[1].Gem!.TypeHash);
+        Assert.Equal(2, session.Held!.Item.Sockets[1].Gem!.GemExperience);
+        Assert.DoesNotContain(session.PlayerSkills, s => s.Id == InstanceGemsPoe2.FirstGemSkillId);
+
+        session.Handle(GridPlace(MainInventory, 0, 0), 0);
+        var saved = System.Text.Json.JsonSerializer.Serialize(session.SavedItems);
+        Assert.Contains("GemSupports", saved);
+        var next = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48),
+            itemTypes: Types, gems: session.Gems, gemTable: Table,
+            items: System.Text.Json.JsonSerializer.Deserialize<SavedItem[]>(saved));
+        next.Handle(AreaGenerated, 0);
+        var item = Assert.Single(next.MainInventory).Item;
+        Assert.Equal(RollingSlam.Hash, item.TypeHash);
+        Assert.Equal(Brutality.Hash, item.Sockets[1].Gem!.TypeHash);
+        Assert.Equal(2, item.Sockets[1].Gem!.GemExperience);
+
+        next.Handle(GridPickUp(MainInventory, next.MainInventory.Single().Id), 0);
+        var back = next.Handle(GridPlace(SkillSlots, 0, 0), 0);
+
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(back));
+        Assert.Equal([Poe2Gems.Encode(589, 1, 0), Poe2Gems.EncodeSupport(4100, 2, 0, 1)], next.Gems);
+        var skill = next.PlayerSkills.Single(s => s.Id == InstanceGemsPoe2.FirstGemSkillId);
+        Assert.Equal(19917u, Assert.Single(skill.Supports!).EffectsPerLevelRow);
+        Assert.Equal(Brutality.Hash, next.SkillSlots.Single().Item.Sockets[1].Gem!.TypeHash);
+        Assert.Equal(2, next.SkillSlots.Single().Item.Sockets[1].Gem!.GemExperience);
+    }
+
+    // A support gem cannot go into a skill slot (it goes in a gem's socket), and a disconnected gem panel click
+    // (0x38 / 0x39 naming the socketed gem with an empty cursor) takes the gem off the slot too.
+    [Fact]
+    public void A_support_is_refused_by_the_skill_slots_and_a_gem_panel_click_takes_the_gem_off()
+    {
+        var session = InWorld(null, [Poe2Gems.Encode(589, 1, 0)], Brutality.Hash);
+        session.Handle(Hold(session, Brutality.Hash), 0);
+
+        Assert.Empty(session.Handle(GridPlace(SkillSlots, 0, 0), 0));
+        Assert.Equal(Brutality.Hash, session.Held!.Item.TypeHash);
+        session.Handle(GridPlace(MainInventory, 0, 0), 0);
+
+        uint gem = session.SkillSlots.Single().Id;
+        var reply = session.Handle(Convert.FromHexString("003900" + SkillSlots.ToString("X8") + gem.ToString("X8") + "00000000" + "FF0000"), 0);
+
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(reply));
+        Assert.Empty(session.SkillSlots);
+        Assert.Equal(RollingSlam.Hash, session.Held!.Item.TypeHash);
+    }
+
+    static byte[] PanelDrag(uint key, uint a, uint b, uint c, uint d, byte e = 0xff, byte f = 0xff) =>
+        [.. Convert.FromHexString("006100" + key.ToString("X8") + a.ToString("X8") + b.ToString("X8") + c.ToString("X8") + d.ToString("X8")), e, f];
+
+    // C→S wire 0x6c (code 0x61, 25 bytes): the skill panel's drag from a gem item onto a slot or a socket. Split must
+    // frame it (the 1.0 shift maps wire 0x6c to code 0x61) and the reader takes its fields.
+    [Fact]
+    public void A_gem_panel_drag_is_framed_and_read()
+    {
+        var m = PanelDrag(0x12345678, MainInventory, 7, 3, 0, 0xff, 0x02);
+        Assert.Equal(25, m.Length);
+        Assert.Equal(new InstanceGemsPoe2.GemPanelDrag(0x12345678, MainInventory, 7, 3, 0, 0xff, 0x02), InstanceGemsPoe2.ReadGemPanelDrag(m));
+
+        var wire = m.ToArray();
+        wire[1] = 0x6c;
+        var messages = InstanceSessionPoe2.Split(wire, out int rest, Poe2WireIds.Client100);
+
+        Assert.Equal(25, rest);
+        Assert.Equal("0061001234567800000001000000070000000300000000FF02", Convert.ToHexString(Assert.Single(messages)));
+    }
+
+    // Dragging a skill gem from the main inventory onto an empty slot circle of the skill panel: the gem leaves the bag,
+    // the slot takes it, the Actor gets the skill and the skill list follows.
+    [Fact]
+    public void A_panel_drag_puts_a_bag_skill_gem_into_its_target_slot()
+    {
+        var session = InWorld(null, [], RollingSlam.Hash);
+        uint bag = session.MainInventory.Single().Id;
+
+        var reply = session.Handle(PanelDrag(RollingSlam.Hash, MainInventory, bag, 3, 0), 0);
+
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(reply));
+        Assert.Empty(session.MainInventory);
+        Assert.Null(session.Held);
+        var slot = Assert.Single(session.SkillSlots);
+        Assert.Equal(3, slot.X);
+        Assert.Equal(RollingSlam.Hash, slot.Item.TypeHash);
+        Assert.Equal([Poe2Gems.Encode(589, 1, 3)], session.Gems);
+        Assert.Contains(session.PlayerSkills, s => s.Id == InstanceGemsPoe2.FirstGemSkillId + 3);
+    }
+
+    // Dragging a support gem from the main inventory onto a socketed skill gem's socket: the support leaves the bag,
+    // the socket takes it and the skill's record lists it.
+    [Fact]
+    public void A_panel_drag_puts_a_bag_support_gem_into_its_target_socket()
+    {
+        var session = InWorld(null, [Poe2Gems.Encode(589, 1, 0)], Brutality.Hash);
+        uint bag = session.MainInventory.Single().Id;
+        uint gem = session.SkillSlots.Single().Id;
+
+        // The target names the skill gem's item id and the socket number, as the panel's 0x39 / 0x38 clicks do.
+        var reply = session.Handle(PanelDrag(Brutality.Hash, MainInventory, bag, gem, 1), 0);
+
+        Assert.Equal(["00DE", "00DE", "02F9"], Ids(reply));
+        Assert.Empty(session.MainInventory);
+        Assert.Equal(Brutality.Hash, session.SkillSlots.Single().Item.Sockets[1].Gem!.TypeHash);
+        Assert.Equal([Poe2Gems.Encode(589, 1, 0), Poe2Gems.EncodeSupport(4100, 1, 0, 1)], session.Gems);
     }
 }

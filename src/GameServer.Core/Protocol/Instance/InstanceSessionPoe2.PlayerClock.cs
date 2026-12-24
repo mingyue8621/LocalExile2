@@ -53,22 +53,41 @@ public sealed partial class InstanceSessionPoe2
         Func<Poe2AttackTime.HandTag, double>? durationOfHand = null) =>
         PlayerContacts(effectId, skillId, seconds, durationOfHand) is [var first, ..] ? first : seconds * share;
 
-    // The GrantedEffects Id of a player skill: a gem's effect, else the basic attack's (Punch: MeleeUnarmedPlayer; with a
-    // weapon Default Attack: MeleePlayer, Poe2StartingSkills).
+    // The GrantedEffects Id of a player skill: a gem's effect; the weapon's own basic attack and Punch take the Melee
+    // key (MeleeUnarmedPlayer without a weapon, MeleePlayer with one: the stance picks the weapon's clips); the
+    // weapon's granted spell (the wand's Chaos Bolt) its gem. Null for the dodge roll or an unknown skill.
     private string? PlayerEffectId(uint skillId) =>
         GemAttackOf(skillId) is { } g ? g.Gem.Effect.Id
-        : skillId == Poe2StartingSkills.PunchId ? (MainHand?.Weapon is null ? "MeleeUnarmedPlayer" : "MeleePlayer")
+        : skillId == Poe2StartingSkills.PunchId || skillId == Poe2StartingSkills.WeaponAttackId
+            ? (MainHand?.Weapon is null ? "MeleeUnarmedPlayer" : "MeleePlayer")
         : skillId == Poe2StartingSkills.WeaponGrantedSkillId ? ReflectionGem?.Effect.Id ?? MainHand?.Grants?.Id
         : null;
 
-    // The times of an attack's hits: the clip's contacts when there is one per hit, else the earlier rule's even shares
-    // of the action (a count that differs is a gap).
+    // The times of an attack's hits: the clip's contacts at once when it has one per hit; otherwise its first contact
+    // for the first hit and its last for the last (Rolling Slam: two hits against the rolling_slam clips' three contact
+    // events) with the middle ones spread, instead of even shares of the action time; fewer contacts than hits, or
+    // none, keeps the earlier even shares (a gap).
     private double HitTime(double[]? contacts, int k, int count, double swing, double seconds, string? effectId)
     {
-        if (contacts is { } c && c.Length == count) return swing + c[k];
+        if (HitContact(contacts, k, count) is double at) return swing + at;
         if (contacts is { Length: > 0 } && effectId is not null)
             Poe2AnimationClips.NoteGap($"player {ClassRow.ObjectType} {effectId} hits",
-                $"{count} hits against {contacts.Length} contact events (which contact each hit is is not known)");
+                $"{count} hits against {contacts.Length} contact events (the clip has fewer contacts than the hits)");
         return swing + seconds * (k + 1) / (count + 1);
+    }
+
+    /// <summary>
+    /// The contact (seconds after the action starts) of hit <paramref name="k"/> of <paramref name="count"/> from a
+    /// clip's contacts: the same one when there is one per hit; with more contacts than hits the first on the first
+    /// contact and the last on the last, the ones between spread evenly over the contacts; null when there are fewer
+    /// contacts than hits or none (the caller keeps the earlier share).
+    /// </summary>
+    internal static double? HitContact(double[]? contacts, int k, int count)
+    {
+        if (contacts is not { Length: > 0 } c || c.Length < count || count <= 0) return null;
+        if (c.Length == count) return c[k];
+        if (count == 1) return c[0];
+        int index = (int)Math.Round(k * (c.Length - 1) / (double)(count - 1), MidpointRounding.AwayFromZero);
+        return c[Math.Clamp(index, 0, c.Length - 1)];
     }
 }

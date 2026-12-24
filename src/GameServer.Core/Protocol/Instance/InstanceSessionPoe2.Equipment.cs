@@ -313,8 +313,11 @@ public sealed partial class InstanceSessionPoe2
         // Stance(null, null) is "Unarmed" in every player ACT in build 27491293.
         bool sword = InstanceSkillsPoe2.UsesSwordStance(records.Item1);
         var main = WornType(Poe2Equipment.MainRow(_weaponSet));
-        bool mace = Poe2Build.Is100 && main is { Wieldable: 5 or 10, Stance: not null };
-        _usesExplicitStance |= sword || mace;
+        // Every weapon with an ItemStances row needs its stance on the active record: the maces were the first seen
+        // live, but a quarterstaff (Warstaff, stance 5 "Staff"), a bow or a spear in the default stance was held as
+        // a one-handed weapon until the player had worn a sword or mace once in the session.
+        bool named = Poe2Build.Is100 && main is { Stance: not null };
+        _usesExplicitStance |= sword || named;
         string? stance = null;
         if (_usesExplicitStance && !sword)
         {

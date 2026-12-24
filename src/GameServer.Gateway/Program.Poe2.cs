@@ -440,6 +440,10 @@ partial class Program
                         // connection down (and with it the client) mid-session. A dead socket still ends the read loop.
                         try
                         {
+                            // TEMP DIAGNOSTIC (gem panel): log every client message but the direction move (0x63, every
+                            // 33 ms while walking). Remove once the skill-slot placement message is known.
+                            if (message.Length >= 2 && !(message[0] == 0 && message[1] == InstanceMovementPoe2.DirectionMoveId))
+                                Console.WriteLine($"[gateway] {remote} C→S {Convert.ToHexString(message.AsSpan(0, Math.Min(message.Length, 40)))}");
                             var answers = session.Handle(message, clock.Elapsed.TotalSeconds);
                             // With the frames running, the answers go in a frame of their own that ends at once
                             // (Poe2FrameClock.Flush): the client reads them on arrival instead of at the next beat.
@@ -489,7 +493,7 @@ partial class Program
                         && InstanceSessionPoe2.CanFrame(framed)))
                     {
                         // No length for this id: drop the rest of the read (the client writes one message per chunk).
-                        Console.WriteLine($"[gateway] {remote} C→S 0x{unread[0] << 8 | unread[1]:x4} not framed, {unread.Length} B dropped");
+                        Console.WriteLine($"[gateway] {remote} C→S 0x{unread[0] << 8 | unread[1]:x4} not framed, {unread.Length} B dropped: {Convert.ToHexString(unread.AsSpan(0, Math.Min(unread.Length, 64)))}");
                         unread = [];
                     }
                     int got = await stream.ReadAsync(buffer, closed.Token);

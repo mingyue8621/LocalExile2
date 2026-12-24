@@ -391,16 +391,26 @@ public sealed class RealWorldPoe2Tests(ITestOutputHelper output, LocalBundles bu
                 output.WriteLine($"Fight against {monsters[victim].VarietyId} ({swings} swings): monster HP {hp} to {session.MonsterLife(victim)}, player HP {session.PlayerLife}, experience {session.Experience}, ground items {session.GroundItems.Count}");
                 Assert.Equal(0, session.MonsterLife(victim));
                 Assert.True(session.PlayerLife > 0 && session.Experience > 0);
-                var (id, loot) = Assert.Single(session.GroundItems);
-                var dropped = itemTypes.Values.First(x => x.Hash == loot.Item.TypeHash);
-                Assert.Empty(session.MainInventory);
-                Assert.Equal(0u, session.Gold);
-                session.Handle(Convert.FromHexString($"01A5002000C2660400FF08{id:X8}{loot.GridX:X8}{loot.GridY:X8}"), now);
-                for (int step = 0; step < 40 && session.GroundItems.Count > 0; ++step) session.Tick(now += 0.033);
-                Assert.Empty(session.GroundItems);
-                if (dropped.Id == Poe2Items.GoldCoin) Assert.Equal(loot.Item.StackSize, session.Gold);
-                else Assert.Equal(dropped.Hash, Assert.Single(session.MainInventory).Item.TypeHash);
-                output.WriteLine($"Manually picked up {loot.Item.StackSize}x {dropped.Id}. Position after combat and pickup {session.Walk.Cell(now)}.");
+                if (session.GroundItems.Count == 0)
+                {
+                    // A gold pile at the monster's feet was taken by walking near it (the game's gold auto-loot).
+                    Assert.True(session.Gold > 0, "the kill dropped nothing");
+                    Assert.Empty(session.MainInventory);
+                    output.WriteLine($"Gold auto-picked up on the spot: {session.Gold} gold, position {session.Walk.Cell(now)}.");
+                }
+                else
+                {
+                    var (id, loot) = Assert.Single(session.GroundItems);
+                    var dropped = itemTypes.Values.First(x => x.Hash == loot.Item.TypeHash);
+                    Assert.Empty(session.MainInventory);
+                    Assert.Equal(0u, session.Gold);
+                    session.Handle(Convert.FromHexString($"01A5002000C2660400FF08{id:X8}{loot.GridX:X8}{loot.GridY:X8}"), now);
+                    for (int step = 0; step < 40 && session.GroundItems.Count > 0; ++step) session.Tick(now += 0.033);
+                    Assert.Empty(session.GroundItems);
+                    if (dropped.Id == Poe2Items.GoldCoin) Assert.Equal(loot.Item.StackSize, session.Gold);
+                    else Assert.Equal(dropped.Hash, Assert.Single(session.MainInventory).Item.TypeHash);
+                    output.WriteLine($"Manually picked up {loot.Item.StackSize}x {dropped.Id}. Position after combat and pickup {session.Walk.Cell(now)}.");
+                }
                 // Attacking and interacting can move the character away from the first encounter cell.
                 excursion = routes.To(session.Walk.Cell(now), 0);
             }

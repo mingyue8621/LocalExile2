@@ -337,6 +337,7 @@ public sealed partial class InstanceSessionPoe2
         if (InWorld && HandleTownPortal(message, now) is { } townPortal) return townPortal;   // C→S 0xd0, a Portal Scroll, a portal's click
         // Checkpoint travel: the destination list asked for (wire 0x354) and a node of the area map picked (wire 0x356).
         if (HandleCheckpointMessage(message, now) is { } checkpointAnswer) return checkpointAnswer;
+        if (InWorld && InstanceGemsPoe2.ReadGemPanelDrag(message) is { } drag) return GemPanelDrag(drag);
         if (HandleClientMessage(message, now) is { } wave87) return wave87;
         if (InWorld && HandleTravel(message) is { } travelAnswer) return travelAnswer;   // wave 90: the caravan's 0x143
         if (InWorld && HandleEndgame(message) is { } endgame) return endgame;   // wave 105: /atlas, Game_POE2_ENDGAME
@@ -391,7 +392,24 @@ public sealed partial class InstanceSessionPoe2
         {
             // A support socket on a granted skill is a different target even when the socket number matches a jewel.
             if (click.InherentSkill != byte.MaxValue) return SocketInherentSupport(click);
-            if (IsGemSocket(click)) return SocketGem(click);
+            if (IsGemSocket(click))
+            {
+                var socketed = SocketGem(click);
+                if (socketed.Count > 0) return socketed;
+                // The gem panel names a socketed skill gem with the same 0x38 / 0x39 form as a socket click: with the
+                // cursor empty and no support socket changed, the click is the skill gem leaving its skill slot.
+                return PickUpSkillGem(new InstanceItemsPoe2.PickUp(click.InventoryId, click.ItemId, 0, 0xff, 0));
+            }
+            // A skill gem held on the cursor clicked onto a skill slot (the same 0x39 / 0x38 panel click that puts a
+            // support in a socket): the socket field (or an occupied slot's item) names the skill slot. The main
+            // inventory is accepted as well: the panel's click may name the gem's own bag inventory instead of 63.
+            if (HeldSkillGemItem() is not null && click.Place
+                && (click.InventoryId == _skillSlots.InventoryId || click.InventoryId == _mainInventory.InventoryId || InventoryOf(click.InventoryId) is null))
+            {
+                byte? gemSlot = _skillSlots.Find(click.ItemId) is { } occupied ? occupied.X
+                    : click.Socket < InstanceGemsPoe2.SkillSlotCount ? (byte)click.Socket : null;
+                if (gemSlot is byte s) return PlaceSkillGem(new InstanceItemsPoe2.Place(_skillSlots.InventoryId, s, 0, false));
+            }
             if (SocketJewel(click) is { } jewel) return jewel;
         }
         if (InWorld && InstanceItemsPoe2.ReadPickUp(message) is { } pickUp) return PickUpItem(pickUp);
@@ -417,8 +435,13 @@ public sealed partial class InstanceSessionPoe2
         if (InWorld && InstanceStashTabsPoe2.ReadColourTab(message) is { } colour) return ColourStashTab(colour.Kind, colour.Tab, colour.Colour);
         if (InWorld && InstanceEquipmentPoe2.ReadSwapWeaponSet(message) is byte weaponSet) return SwapWeaponSet(weaponSet);
         // 0x70 names the inventory: a right-click in the main inventory uses the item there (a quest item, wave 50).
+        // A right-click on a skill slot's gem (0x70 naming the skill slots) takes the gem off to the cursor as the
+        // panel's 0x39 / 0x38 click does.
         if (InWorld && InstanceFlasksPoe2.ReadUseFlask(message) is { } flask)
-            return flask.InventoryId == _mainInventory.InventoryId ? UseItem(flask.ItemId) : UseFlask(flask, now);
+            return flask.InventoryId == _mainInventory.InventoryId ? (IsSkillGem(flask.ItemId) ? UseSkillGem(flask.ItemId) : UseItem(flask.ItemId))
+                : _skillSlots.Find(flask.ItemId) is not null && (flask.InventoryId == _skillSlots.InventoryId || InventoryOf(flask.InventoryId) is null)
+                    ? PickUpSkillGem(new InstanceItemsPoe2.PickUp(flask.InventoryId, flask.ItemId, 0, 0xff, 0))
+                    : UseFlask(flask, now);
         // The flask bar's slot (build 26744644): the flask whose cell is that slot.
         if (InWorld && InstanceFlasksPoe2.ReadUseFlaskSlot(message) is uint slot)
             return _flasks.Items.FirstOrDefault(e => e.X == slot) is { } inSlot
@@ -908,6 +931,7 @@ public sealed partial class InstanceSessionPoe2
             sent.AddRange(AsPlayer(() => AreaHitTick(now)));
             sent.AddRange(AsPlayer(() => SkillAttackTick(now)));
             sent.AddRange(PickupTick(now));
+            sent.AddRange(AutoPickupGold(now));
             sent.AddRange(TalkTick(now));
             sent.AddRange(WaypointTick(now));
             sent.AddRange(CheckpointTick(now));
