@@ -1,6 +1,6 @@
-# PoE2 1.0 development
+# PoE2 1.0 and 1.0.1 development
 
-The default PoE2 profile on main is **1.0**.
+The default PoE2 profile on main is **1.0**. Set `Game_POE2_BUILD=1.0.1` explicitly for the 1.0.1 inventory layout, gamepad controls and skill data.
 The [0.5.5 release](https://github.com/Ehco/LocalExile2/releases/tag/v0.5.5) is archived for older installations.
 Use separate data directories and disposable saves for each build. Keep the 0.5.5 checkout for regenerating its data.
 
@@ -63,7 +63,7 @@ action-lockstep, action-distance, action-never, stance) before copying it into t
 
 See the [weapon and listed-item checks](poe2-weapon-quality.md) for build 27643583.
 
-These are measurements of the 1.0 server. The client tooltip and inventory display still need a live check.
+These are measurements of the 1.0 server. The [graphical client check](poe2-weapon-quality.md#graphical-client-check) shows the same sword values.
 
 | Rarity | Server rule | Armourer's Scrap on a level 30 cuirass | Blacksmith's Whetstone on a level 90 two-handed sword |
 | --- | --- | --- | --- |
@@ -80,8 +80,8 @@ At 19 even a +5 or +2 gain stops at 20. At 20 or on a wand, a Scrap produces no 
 The sword column is a separate one-use replay with local 1.0 data, a Corroded Longsword
 at the first three rarities and Echo of Kalandra (Primordial Blade) for unique.
 Each sword rejected a Scrap, spent one Whetstone and retained its quality after a JSON save and reload.
-Neither run establishes the official gains. Keep the constants provisional until a live comparison records
-the stated gain, the displayed result and the result after logging back in.
+Neither run establishes the official gains. The client states the 20% maximum but no gain per use, so the
+constants stay provisional.
 
 ## Summons after a gem change
 
@@ -99,7 +99,7 @@ These are server tests. The client's handling of the expanded area-entry list st
 Use the [offline checks](../GettingStarted.md#offline-checks) from a clean checkout. The contributor queue and proof for individual checks are in the [feature tracker](https://ehco.github.io/LocalExile2/).
 
 The [build compatibility matrix](poe2-compatibility.md) lists dated results and untested cases for each Steam build.
-The [v1.0.5 test report](../releases/v1.0.5.md#verification) separates offline tests,
+The [v1.0.6 test report](../releases/v1.0.6.md#verification) separates offline tests,
 private map tests and contributor playtests. Rerun the checks for each change.
 
 [LocalSessionPoe2Tests](../../tests/GameServer.Core.Tests/LocalSessionPoe2Tests.cs) exercises both directions of the
@@ -167,7 +167,7 @@ simulated sessions. Live portal travel still needs verification.
 
 ## Generate a private trial dataset
 
-The staged generator in this branch targets **1.0**. It needs a locally installed Steam copy, Python 3,
+The staged generator supports **1.0** and **1.0.1**. It needs a locally installed Steam copy, Python 3,
 Node.js with npm and .NET 10. For a non-default Steam library, pass `--bundles` with the path to its `Bundles2` directory.
 Run the following from the repository root.
 
@@ -179,6 +179,20 @@ npm ci --prefix Tools/ooz --ignore-scripts --no-audit --no-fund
 python -B scripts/re/poe2/install_data.py --check
 python -B scripts/re/poe2/install_data.py --stage artifacts/poe2-trial
 ```
+
+For **1.0.1**, use a matching installation. Build the same tools and install the same dependencies as above, then replace the profile and generator commands with these.
+
+```powershell
+$env:Game_POE2_BUILD = '1.0.1'
+python -B scripts/re/poe2/install_data.py --check
+if ($LASTEXITCODE) { throw 'Preflight failed' }
+python -B scripts/re/poe2/install_data.py --stage artifacts/trial-101
+if ($LASTEXITCODE) { throw 'Stage generation failed' }
+python -B scripts/re/poe2/install_data.py --verify artifacts/trial-101
+if ($LASTEXITCODE) { throw 'Stage verification failed' }
+```
+
+Keep the profile set for tests and both servers. Use `artifacts/trial-101` in place of `artifacts/poe2-trial` in the route examples. For the full suite below use the same 1.0.1 setting and a new folder such as `artifacts/full-101` throughout. A manifest for the other profile will fail verification. Setting the variable alone cannot convert a dataset.
 
 The generator defaults to a fresh directory under `artifacts/`. It writes a manifest with the Steam build and filenames,
 logs for each stage, and a private `data/` tree. Use `--stage` for a specific new directory. An existing destination
@@ -488,14 +502,34 @@ removes just the destination cell from the walkable grid.
 
 All 16 runs produced one arrival on each leg, no immediate return and no abandoned chest open.
 The [seed-1 replay](../../tests/GameServer.Gateway.Tests/RealWorldPoe2TestsStairs.cs) on Steam build
-27643583 compares walking with a simulated object interaction on every generated stair. Both
-reached each partner once. Server-side object clicks now path to the exit trigger by entity ID.
+27643583 compares walking with a simulated object interaction on every generated stair.
+After each arrival the character walked 14 cells away and used the partner to return in
+the same session. All eight round trips produced exactly two transitions and ended at
+the original stair. Server-side object clicks now path to the exit trigger by entity ID.
 The offline tests also cover stale cursor coordinates, a cancelled chest interaction and a landing
 with no walkable cell within the search radius. In that last case the player stays on the source floor.
 
-Direct clicks on the stair object remain unverified in the graphical client. On a live 1.0 client, compare walking
-onto the trigger with clicking the object from outside its reach. Record build, seed, direction,
-landing and return after leaving the trigger. Repeat with a blocked landing and a pending interaction.
+The graphical client was then checked on the same seed-1 floor (client 1.0.0c, build 27491293, closed
+network, disposable account). A click on a stair's label is an ordinary interaction: C→S `01B7` with
+skill `0x2000C266`, the stair's entity ID and its cell. The client does not move itself and waits for
+the server's walk and position set.
+
+- Each of the four stairs was taken by click and by the held move key. Every action gave one `0x1dd`
+  to the normal landing above, without an area change or an automatic return. After walking away the
+  partner led back in the same session.
+- With (551,2553) made unwalkable in a test-only server build, the click landed on (551,2552).
+- A click on a checkpoint, followed by a click on the stair during that walk, took the stair once.
+  Passing the checkpoint lit it, but its map did not open.
+- While the move key stays down through a stair, the client sends new move orders from the landing and
+  the player walks on. That is new input, not a second arrival.
+
+The first live click exposed a fault: the server ended its own walk but never told the client. The client
+keeps its stored direction through `0x1dd`, so the character walked off the landing into the stairwell
+while the server had it standing still. `EndActionsForTeleport` now returns a `0x64` stop at the old cell,
+which stairs and checkpoint travel send before the `0x1dd` when the player is walking. A lift ride arrives
+standing and needs none. With the stop, the picture and the server's cell agreed after every arrival.
+Checkpoint travel was seen live only from a standstill; travel during a walk is covered by
+`CheckpointTravelPoe2Tests`.
 
 ## Waystone recovery
 

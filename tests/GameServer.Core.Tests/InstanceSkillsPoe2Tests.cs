@@ -68,8 +68,11 @@ public class InstanceSkillsPoe2Tests
         var bound = session.Handle(Convert.FromHexString("005C000000000102"), 1);
         var moved = session.Handle(Convert.FromHexString("005C000000000103"), 2);
 
-        Assert.Equal(InstanceProtocolPoe2.SkillList([(0x102, 1)], merge: true), bound.Single());
-        Assert.Equal(InstanceProtocolPoe2.SkillList([(0x102, 0), (0x103, 1)], merge: true), moved.Single());
+        ulong otherSlots = Poe2Build.Is101 ? GamepadSkillBarPoe2Tests.PunchSlots : 0;
+        Assert.Equal(Poe2Build.Is101
+            ? InstanceProtocolPoe2.SkillList([(0x20002909, 0), (0x102, otherSlots | 1)], merge: true)
+            : InstanceProtocolPoe2.SkillList([(0x102, 1)], merge: true), bound.Single());
+        Assert.Equal(InstanceProtocolPoe2.SkillList([(0x102, otherSlots), (0x103, 1)], merge: true), moved.Single());
         Assert.Empty(session.Handle(Convert.FromHexString("005C000500000999"), 3));
     }
 
@@ -113,7 +116,8 @@ public class InstanceSkillsPoe2Tests
         ActorSkillsPoe2.WriteRecord(w, Poe2StartingSkills.For(Accounts.Poe2Classes.Of(Accounts.CharacterClass.Warrior))[1]);
         // dodge_roll_base_travel_distance (0x457d) and dodge_roll_travel_distance (0x57fa), 46 cells: without them the
         // client's roll does not move (0x141b9abc4).
-        string stats = Convert.ToHexString(new BlobWriter().Stats(Poe2Build.Is100 ? [(0x444b, 46), (0x56ff, 46)] : [(0x457d, 46), (0x57fa, 46)]).ToArray());
+        string stats = Convert.ToHexString(new BlobWriter().Stats(
+            Poe2Build.Is101 ? [(0x444c, 46), (0x5700, 46)] : Poe2Build.Is100 ? [(0x444b, 46), (0x56ff, 46)] : [(0x457d, 46), (0x57fa, 46)]).ToArray());
 
         Assert.Equal("03010000" + "00" + "00" + (Poe2Build.Is100 ? "AB0300000001040000" : "830300000089030000") + "00" + "00" + new string('0', 24) + "00"
             + stats + "00", Convert.ToHexString(w.ToArray()));

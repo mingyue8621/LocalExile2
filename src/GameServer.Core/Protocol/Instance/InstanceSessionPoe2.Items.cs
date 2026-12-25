@@ -100,7 +100,7 @@ public sealed partial class InstanceSessionPoe2
         if (PartOfStack(entry, pick.Count) is int part && part < entry.Item.StackSize)
         {
             if (from.Take(pick.ItemId, part) is not { } smaller) return [];
-            if (_cursor.Add(entry.Item with { StackSize = (ushort)part }, entry.Width, entry.Height, 1) is not { } taken)
+            if (_cursor.Add(Unlisted(from, entry.Item) with { StackSize = (ushort)part }, entry.Width, entry.Height, 1) is not { } taken)
             {
                 // unreachable after the FreeCell check; the stack goes back whole
                 var left = from.Items.FirstOrDefault(e => e.X == entry.X && e.Y == entry.Y && e.Item.TypeHash == entry.Item.TypeHash);
@@ -116,6 +116,37 @@ public sealed partial class InstanceSessionPoe2
         ItemsChanged();
         // Taken off: the hands, skills, look and stats follow (wave 40).
         return EquipmentRowOf(from.InventoryId) is not null ? [removed, held, .. EquipmentChanged()] : [removed, held];
+    }
+
+    // C→S 0x35: an item of the main inventory is worn without the cursor, and what was worn there takes its place (or the
+    // first free cells it fits in). A worn item sent to the main inventory is taken off (assumed: only the first was seen
+    // live). Everything is checked before anything moves; a refusal gets no answer.
+    private IReadOnlyList<byte[]> QuickEquipItem(InstanceItemsPoe2.QuickEquip move)
+    {
+        if (InventoryOf(move.InventoryId) is not { } from || InventoryOf(move.TargetInventoryId) is not { } into) return [];
+        if (from.Find(move.ItemId) is not { } entry) return [];
+        if (from == _mainInventory && EquipmentRowOf(into.InventoryId) is byte row)
+        {
+            if (_itemTypesByHash.GetValueOrDefault(entry.Item.TypeHash) is not { } type || !CanWear(type, row)
+                || entry.Width > into.Width || entry.Height > into.Height) return [];
+            var worn = into.Items.FirstOrDefault();
+            if (worn is not null && !from.CanHold(entry, (worn.Width, worn.Height))) return [];
+            var messages = new List<byte[]> { from.Remove(entry.Id)! };
+            if (worn is not null)
+            {
+                messages.Add(into.Remove(worn.Id)!);
+                messages.Add(from.Restore(worn.Item, worn.Width, worn.Height, entry.X, entry.Y)
+                    ?? from.Add(worn.Item, worn.Width, worn.Height, 1)!);
+            }
+            messages.Add(into.Restore(entry.Item, entry.Width, entry.Height, 0, 0)!);
+            ItemsChanged();
+            return [.. messages, .. EquipmentChanged()];
+        }
+        if (into != _mainInventory || EquipmentRowOf(from.InventoryId) is null
+            || into.Add(entry.Item, entry.Width, entry.Height, 1) is not { } added) return [];
+        var removed = from.Remove(entry.Id)!;
+        ItemsChanged();
+        return [removed, added, .. EquipmentChanged()];
     }
 
     // How many of a stack a pick up takes: C→S 0x99's count (1 … the stack; 0 or none: all of it), at most one stack of
@@ -174,7 +205,7 @@ public sealed partial class InstanceSessionPoe2
             return _cursor.Add(held.Item, held.Width, held.Height, 1) is { } undone ? [gone, undone] : [gone];
 
         var messages = new List<byte[]> { done.Change, gone };
-        if (done.Displaced is { } displaced && _cursor.Add(displaced.Item, displaced.Width, displaced.Height, 1) is { } swapped)
+        if (done.Displaced is { } displaced && _cursor.Add(Unlisted(into, displaced.Item), displaced.Width, displaced.Height, 1) is { } swapped)
             messages.Add(swapped);
         int left = (place.One && held.Item.StackSize > 1 ? held.Item.StackSize - 1 : 0) + (done.Rest?.StackSize ?? 0);
         if (left > 0 && _cursor.Add(held.Item with { StackSize = (ushort)left }, held.Width, held.Height, 1) is { } rest)

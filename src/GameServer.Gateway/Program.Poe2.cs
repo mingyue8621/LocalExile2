@@ -44,11 +44,12 @@ partial class Program
     // gives others ("2f1:3": hex first id, shift; "0:0" for none, a 0.5.5e client), to find the ids of a new build.
     static readonly Poe2WireIds Poe2Ids = Environment.GetEnvironmentVariable("Game_POE2_ID_SHIFTS") is { Length: > 0 } shifts
         ? Poe2WireIds.Parse(shifts)
+        : GameServer.Core.Protocol.Poe2Build.Is101 ? Poe2WireIds.Client101
         : GameServer.Core.Protocol.Poe2Build.Is100 ? Poe2WireIds.Client100 : Poe2WireIds.Client055f;
 
     static async Task<int> RunPoe2Gateway(int port, InstanceKeyring keyring)
     {
-        Console.WriteLine($"[gateway] PoE2 profile {(GameServer.Core.Protocol.Poe2Build.Is100 ? "1.0" : "0.5.5")}");
+        Console.WriteLine($"[gateway] PoE2 profile {GameServer.Core.Protocol.Poe2Build.Profile}");
         var bind = IPAddress.Parse(Environment.GetEnvironmentVariable("Game_BIND") ?? "127.0.0.1");
         if (!IPAddress.IsLoopback(bind))
         {
@@ -72,7 +73,10 @@ partial class Program
         StartPoe2Endgame();     // wave 105, Game_POE2_ENDGAME=1
         using var cts = new CancellationTokenSource();
         using var localStop = GameServer.Core.Diagnostics.LocalStop.Listen(cts);
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+        void OnCancel(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; cts.Cancel(); }
+        Console.CancelKeyPress += OnCancel;
+        var sessions = new Poe2GatewaySessions(cts, Console.Error.WriteLine);
+        bool drained;
         // Windows timers tick every 15.6 ms unless a process asks for finer: the 33 ms frames then came 31 or 46 ms
         // apart, and the lockstep client, which moves a frame at a time, hitched (measured 2026-11-29).
         bool fineTimer = OperatingSystem.IsWindows() && timeBeginPeriod(1) == 0;
@@ -89,14 +93,24 @@ partial class Program
                     Console.WriteLine($"[gateway] accept failed: {e.Message}");
                     continue;
                 }
-                _ = HandlePoe2Async(client, keyring, cts.Token);
+                sessions.Run(stop => HandlePoe2Async(client, keyring, stop));
             }
         }
         finally
         {
-            listener.Stop();
-            if (fineTimer) _ = timeEndPeriod(1);
+            try
+            {
+                listener.Stop();
+                // The local adapter waits ten seconds for Gateway before stopping Auth.
+                drained = await sessions.StopAsync(TimeSpan.FromSeconds(8));
+            }
+            finally
+            {
+                Console.CancelKeyPress -= OnCancel;
+                if (fineTimer) _ = timeEndPeriod(1);
+            }
         }
+        if (!drained) return 1;
         Console.WriteLine("[gateway] stopped");
         return 0;
     }
@@ -120,14 +134,16 @@ partial class Program
         Task frameLoop = Task.CompletedTask;
         Action? leaveInstance = null;   // wave 107
         using var closed = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        try
+        // Closing the TCP connection answers Exit to Character Selection. Keep it open until Auth
+        // has finished the pending writes. A new session invalidates the old session's save generation.
+        using (client)
         {
-            using (client)
+            try
             {
                 remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
                 client.NoDelay = true;
                 Console.WriteLine($"[gateway] CONNECT {remote} (PoE2)");
-                using var stream = client.GetStream();
+                var stream = client.GetStream();   // owned and disposed by client after the finally block
                 var buffer = new byte[8192];
                 var pending = new List<byte>();
                 InstanceOpeningPoe2? opening = null;
@@ -259,7 +275,9 @@ partial class Program
                     Life: (uint)sheet.MaximumLife, Mana: (uint)sheet.MaximumMana, EnergyShield: (uint)sheet.MaximumEnergyShield,
                     Stats: [.. sheet.Stats, .. Poe2StartingSkills.MainHandStats(row, weapon)],
                     Name: ticket.Character, ClassRow: row.Index, Experience: Math.Max(Poe2Experience.ExperienceFor(ticket.Level), ticket.Experience),
-                    Skills: [.. Poe2StartingSkills.For(row, weapon),
+                    // With the gem table, which has the additional stat sets of the Duelist's and the Sorceress's first
+                    // weapons: a record without them misaligns the client's reader (Poe2StartingSkills.ExtraStatSets).
+                    Skills: [.. Poe2StartingSkills.For(row, weapon, gems: Poe2GemTable.Value),
                         .. InstanceGemsPoe2.Skills(Poe2GemTable.Value, ticket.Gems ?? [], InstanceGemsPoe2.HandOf(Poe2StartingSkills.For(row, weapon)))],
                     Visible: weapon is null ? null : [Poe2Items.Visible(weapon)],
                     // The flags the character already has: without them the 0x2f9 after the entry turns them all on at
@@ -350,6 +368,7 @@ partial class Program
                     // Wave 109: the Merchant's tabs' local buyer (on unless Game_POE2_MERCHANT_SALES=0) and the Sales History,
                     // kept for the character across its area visits.
                     MerchantSales = Environment.GetEnvironmentVariable("Game_POE2_MERCHANT_SALES") != "0",
+                    RecordMerchantSales = ticket.VendorStocks.MerchantLedger.OpenVisit(ticket.Items, ticket.Stash, inventorySaves.Drain, ticket.Session, closed.Token),
                 };
                 session.PortalLog = line => Console.WriteLine($"[gateway] {remote} portal: {line}");
                 session.WaitForClient = GameServer.Core.Protocol.Poe2Build.Is100;
@@ -430,7 +449,9 @@ partial class Program
                 var clock = Stopwatch.StartNew();
                 using var combatRecorder = Environment.GetEnvironmentVariable("Game_POE2_MEASURE_DIR") is { Length: > 0 } folder
                     ? new CombatMeasurementPoe2(folder, Environment.GetEnvironmentVariable("Game_POE2_MEASURE_RUN") ?? CombatMeasurementPoe2.ProcessRun,
-                        "gateway", new { target_build = 26744644, area = Poe2AreaId(area), seed, revision = typeof(InstanceSessionPoe2).Assembly
+                        "gateway", new { profile = GameServer.Core.Protocol.Poe2Build.Profile,
+                            animation_build = session.AnimationClips.SourceBuild, area = Poe2AreaId(area), seed,
+                            revision = typeof(InstanceSessionPoe2).Assembly
                             .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
                             .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().SingleOrDefault()?.InformationalVersion },
                         uint.TryParse(Environment.GetEnvironmentVariable("Game_POE2_MEASURE_ENTITY"), out var entity) ? entity : null,
@@ -520,25 +541,32 @@ partial class Program
                     if (unread.Length > Poe2UnreadCap) { reason = $"{unread.Length} B of client data not framed"; break; }
                 }
             }
+            catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or SocketException)
+            {
+                reason = e is OperationCanceledException && !stop.IsCancellationRequested ? "no opening in time" : e.GetType().Name;
+            }
+            catch (Exception e)
+            {
+                // A bad opening (InvalidDataException) or a bug in this session.
+                reason = $"{e.GetType().Name}: {e.Message}";
+            }
+            finally
+            {
+                closed.Cancel();
+                reason = await FinishPoe2Writes(frameLoop, inventorySaves, atlasSaves) ?? reason;
+                leaveInstance?.Invoke();
+                Console.WriteLine($"[gateway] DISCONNECT {remote} (PoE2): {reason}");
+            }
         }
-        catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException or SocketException)
-        {
-            reason = e is OperationCanceledException && !stop.IsCancellationRequested ? "no opening in time" : e.GetType().Name;
-        }
-        catch (Exception e)
-        {
-            // A bad opening (InvalidDataException) or a bug: logged here, as nothing awaits this task.
-            reason = $"{e.GetType().Name}: {e.Message}";
-        }
-        finally
-        {
-            closed.Cancel();
-            await frameLoop;
-            if (inventorySaves is not null && !await inventorySaves.Drain()) reason = "inventory save failed";
-            if (atlasSaves is not null && !await atlasSaves.Drain()) reason = "Atlas save failed";
-            leaveInstance?.Invoke();
-            Console.WriteLine($"[gateway] DISCONNECT {remote} (PoE2): {reason}");
-        }
+    }
+
+    // A final frame can still enqueue a save. Observe both queues only after it has stopped.
+    internal static async Task<string?> FinishPoe2Writes(Task frameLoop, Poe2InventorySaves? inventory, Poe2AtlasSaves? atlas)
+    {
+        await frameLoop;
+        bool itemsOk = inventory is null || await inventory.Drain();
+        bool atlasOk = atlas is null || await atlas.Drain();
+        return !atlasOk ? "Atlas save failed" : !itemsOk ? "inventory save failed" : null;
     }
 
     // Auth's area, seed, instance and character for the ticket, or a level 1 Witch named Exile in Clearfell

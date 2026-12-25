@@ -58,6 +58,8 @@ public static class Poe2Equipment
         ["Bow"] = Kind.TwoHandWeapon, ["Staff"] = Kind.TwoHandWeapon, ["Two Hand Sword"] = Kind.TwoHandWeapon,
         ["Two Hand Axe"] = Kind.TwoHandWeapon, ["Two Hand Mace"] = Kind.TwoHandWeapon, ["Warstaff"] = Kind.TwoHandWeapon,
         ["Crossbow"] = Kind.TwoHandWeapon, ["Talisman"] = Kind.TwoHandWeapon,
+        // 1.0.1's ItemClasses have TowerShield, CrestShield and Targe for the shields.
+        ["TowerShield"] = Kind.Offhand, ["CrestShield"] = Kind.Offhand, ["Targe"] = Kind.Offhand,
         ["Shield"] = Kind.Offhand, ["Buckler"] = Kind.Offhand, ["Focus"] = Kind.Offhand, ["Quiver"] = Kind.Quiver,
         ["Body Armour"] = Kind.BodyArmour, ["Helmet"] = Kind.Helmet, ["Gloves"] = Kind.Gloves, ["Boots"] = Kind.Boots,
         ["Ring"] = Kind.Ring, ["Amulet"] = Kind.Amulet, ["Belt"] = Kind.Belt,
@@ -96,11 +98,12 @@ public static class Poe2Equipment
         _ => false,
     };
 
-    /// <summary>Whether a main hand and an off hand may be held together: a two-handed weapon takes both hands, but a bow
-    /// takes a quiver.</summary>
+    /// <summary>A quiver pairs only with a bow. Other off-hand items require a free hand.
+    /// Either slot may be left empty while changing weapons.</summary>
     public static bool Together(Poe2Items.ItemType? main, Poe2Items.ItemType? off) =>
-        main is null || off is null || KindOf(main) != Kind.TwoHandWeapon
-        || (KindOf(off) == Kind.Quiver && (main.ClassName ?? ClassOfFolder(main)) == "Bow");
+        main is null || off is null || (KindOf(off) == Kind.Quiver
+            ? (main.ClassName ?? ClassOfFolder(main)) == "Bow"
+            : KindOf(main) != Kind.TwoHandWeapon);
 
     static string? ClassOfFolder(Poe2Items.ItemType type) =>
         type.Id.Split('/') is { Length: >= 2 } parts ? ByFolder.GetValueOrDefault(parts[^2]) : null;
