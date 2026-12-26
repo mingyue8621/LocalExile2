@@ -442,13 +442,12 @@ public sealed partial class InstanceSessionPoe2
                 return PickUpSkillGem(new InstanceItemsPoe2.PickUp(click.InventoryId, click.ItemId, 0, 0xff, 0));
             }
             // A skill gem held on the cursor clicked onto a skill slot (the same 0x39 / 0x38 panel click that puts a
-            // support in a socket): the socket field (or an occupied slot's item) names the skill slot. The main
+            // support in a socket): the socket field names the skill slot. The main
             // inventory is accepted as well: the panel's click may name the gem's own bag inventory instead of 63.
-            if (HeldSkillGemItem() is not null && click.Place
+            if (click.Place && HeldSkillGemItem() is not null
                 && (click.InventoryId == _skillSlots.InventoryId || click.InventoryId == _mainInventory.InventoryId || InventoryOf(click.InventoryId) is null))
             {
-                byte? gemSlot = _skillSlots.Find(click.ItemId) is { } occupied ? occupied.X
-                    : click.Socket < InstanceGemsPoe2.SkillSlotCount ? (byte)click.Socket : null;
+                byte? gemSlot = click.Socket < InstanceGemsPoe2.SkillSlotCount ? (byte)click.Socket : null;
                 if (gemSlot is byte s) return PlaceSkillGem(new InstanceItemsPoe2.Place(_skillSlots.InventoryId, s, 0, false));
             }
             if (SocketJewel(click) is { } jewel) return jewel;
@@ -885,8 +884,9 @@ public sealed partial class InstanceSessionPoe2
         if (CombatRules && attack)
         {
             if (PlayerAttackRoll(a.Monster, a.SkillId, from, now, damage) is not { } landed) yield break;
-            damage = WholeHit(MitigateAttack(a.Monster, a.SkillId, landed, DamagePoe2.Of(DamageType.Physical, landed.Damage), now).Total);
+            damage = WholeHit(MitigateAttack(a.Monster, a.SkillId, landed, a.Attack.Split(landed.Damage), now).Total);
         }
+        if (!a.Attack.Projectile && damage > 0) UpdateCombo(a.SkillId, consume: false);
         ushort shotFlags = a.Attack.Ranged ? InstanceSkillsPoe2.MeleeHitFlags : InstanceSkillsPoe2.SpellChaosHitFlags;
         yield return TrackHit(a.Attack.Projectile
             ? ProjectileHitAction
@@ -903,6 +903,7 @@ public sealed partial class InstanceSessionPoe2
     {
         // A shocked monster takes more (InstanceSessionPoe2.SpellAilments.cs).
         int before = _monsterLife[i], input = damage;
+        if (before <= 0) yield break;   // overlapping hits cannot replay a death or its rewards
         damage = (int)Math.Round(damage * MonsterShockFactor(i, now), MidpointRounding.AwayFromZero);
         int afterShock = damage;
         // Its curses and a warcry's empowerment (InstanceSessionPoe2.Buffs.cs); a kill's overkill feeds Herald of Ash.
@@ -1006,6 +1007,12 @@ public sealed partial class InstanceSessionPoe2
             sent.AddRange(ScheduledTick(now));
             sent.AddRange(AsPlayer(() => AreaHitTick(now)));
             sent.AddRange(AsPlayer(() => SkillAttackTick(now)));
+            if (_comboChanges.Count > 0)
+            {
+                var changed = (_player.Skills ?? []).Where(s => _comboChanges.Contains(s.Id)).ToList();
+                if (changed.Count > 0) sent.Add(InstanceGemsPoe2.ActorSkills(PlayerId, changed));
+                _comboChanges.Clear();
+            }
             sent.AddRange(PickupTick(now));
             sent.AddRange(AutoPickupGold(now));
             sent.AddRange(TalkTick(now));

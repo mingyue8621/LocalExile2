@@ -19,14 +19,14 @@ public sealed partial class InstanceSessionPoe2
     /// null when the clock is off or the data has a gap (noted once per class, effect and stance).
     /// </summary>
     private double[]? PlayerContacts(string? effectId, uint skillId, double seconds,
-        Func<Poe2AttackTime.HandTag, double>? durationOfHand = null)
+        Func<Poe2AttackTime.HandTag, double>? durationOfHand = null, int? chainPart = null)
     {
         if (!Poe2AnimationClips.Enabled || effectId is null) return null;
         string what = $"player {ClassRow.ObjectType} {effectId}";
         // The client asks for the duration its skill's stats give (0x141a48000; InstanceGemsPoe2.CastTimeStats): the
         // records now carry the cast time and speed the server's `seconds` is made of. Before, a record without
         // virtual_base_spell_cast_time_ms made every spell (and the weapon-granted Chaos Bolt) ask for 1.0 s.
-        var (t, gap) = PlayerClips.Contact(ClassRow.ObjectType, effectId, MainHand?.Stance, OffHand?.Stance, seconds, durationOfHand);
+        var (t, gap) = PlayerClips.Contact(ClassRow.ObjectType, effectId, MainHand?.Stance, OffHand?.Stance, seconds, durationOfHand, chainPart, scaleSlow: Poe2Build.Is100);
         if (t is null)
         {
             Poe2AnimationClips.NoteGap(what, gap!);
@@ -44,7 +44,7 @@ public sealed partial class InstanceSessionPoe2
     private (float X, float Y)? PlayerContactAt(string? effectId, double seconds)
     {
         if (effectId is null) return null;
-        var (t, _) = PlayerClips.Contact(ClassRow.ObjectType, effectId, MainHand?.Stance, OffHand?.Stance, seconds);
+        var (t, _) = PlayerClips.Contact(ClassRow.ObjectType, effectId, MainHand?.Stance, OffHand?.Stance, seconds, scaleSlow: Poe2Build.Is100);
         return t?.ContactAt is { } p ? (p.X, p.Y) : null;
     }
 
@@ -53,7 +53,7 @@ public sealed partial class InstanceSessionPoe2
     private (Poe2PlayerClips.Travel Travel, double Contact)? PlayerTravel(string effectId, double seconds)
     {
         if (!Poe2AnimationClips.Enabled) return null;
-        var (t, _) = PlayerClips.Contact(ClassRow.ObjectType, effectId, MainHand?.Stance, OffHand?.Stance, seconds);
+        var (t, _) = PlayerClips.Contact(ClassRow.ObjectType, effectId, MainHand?.Stance, OffHand?.Stance, seconds, scaleSlow: Poe2Build.Is100);
         return t is { Travel: { } travel, ContactAt: { } at } ? (travel, Math.Max(0, -at.Y) / UnitsPerCell) : null;
     }
 

@@ -92,7 +92,7 @@ public sealed partial class InstanceSessionPoe2
         return item with
         {
             Sockets = [.. Enumerable.Range(0, InstanceGemsPoe2.SupportSocketCount).Select(i => new ItemSocket(Poe2Items.SupportSocketColour,
-                sockets is not null && sockets.TryGetValue(i, out var s) ? GemItem(s.Gem, s.Level, ["Base", "SkillGem", "Quality"]) : null))],
+                sockets is not null && sockets.TryGetValue(i, out var s) ? GemItem(s.Gem, s.Level, ["Base", "SkillGem", "Quality"]) with { SocketedSupport = true } : null))],
         };
     }
 
@@ -163,8 +163,7 @@ public sealed partial class InstanceSessionPoe2
         // level 1); one of level 0 (lineage supports) is never cut (wave 46 follow-up).
         Console.WriteLine($"[gems] resolved {gem.Id} kind={gem.Kind} row={gem.Row} supportData={(gem.SupportData is { } sd ? "craftingLevel=" + sd.CraftingLevel : "null")}");
         if (gem.Kind == Poe2Gems.SupportKind && uncut.Kind == Poe2Gems.SupportKind)
-            return gem.SupportData is { } data && (data.CraftingLevel == 0 || (uncut.Tier > 0 && data.CraftingLevel > uncut.Tier))
-                ? Refuse($"support craftingLevel {data.CraftingLevel} > uncut tier {uncut.Tier} or 0") : CutSupport(from, entry, gem);
+            return CanEngraveSupport(uncut, gem) ? CutSupport(from, entry, gem) : Refuse("invalid support crafting tier");
         // A skill gem from an uncut skill gem, a spirit gem (Demon Magus ...) from an uncut spirit gem (ReservationGemUncut);
         // the Spirit it reserves is the persistent skills' (InstanceSessionPoe2.Buffs.cs, wave 64).
         if (!(gem.Kind == Poe2Gems.SkillKind && uncut.Kind == Poe2Gems.SkillKind)
@@ -217,6 +216,10 @@ public sealed partial class InstanceSessionPoe2
         return messages;
     }
 
+    private static bool CanEngraveSupport(Poe2Gems.Uncut uncut, Poe2Gems.Gem gem) =>
+        uncut.Kind == Poe2Gems.SupportKind && gem.Kind == Poe2Gems.SupportKind
+        && (gem.SupportData is not { } data || (data.CraftingLevel > 0 && (uncut.Tier == 0 || data.CraftingLevel <= uncut.Tier)));
+
     // A support gem cut: the uncut gem's stack loses one, the support gem joins the main inventory (where the room is
     // checked first: nothing is spent without it; the cell of a last uncut gem of the main inventory is room).
     private IReadOnlyList<byte[]> CutSupport(Poe2Inventory from, Poe2Inventory.Entry uncut, Poe2Gems.Gem gem)
@@ -268,7 +271,7 @@ public sealed partial class InstanceSessionPoe2
         if (_slots.Where(s => s.Value == skillId).Select(s => s.Key).ToList() is { Count: > 0 } bound)
         {
             foreach (byte slotIndex in bound) _slots.Remove(slotIndex);
-            _onSkillSlots?.Invoke([.. _slots.Select(s => (int)((uint)s.Key << 24 | (s.Value == ClickMoveSkill ? SavedMove : s.Value))).Order()]);
+            SaveSkillBar();
         }
         _skillListIds.Remove(skillId);
         messages.Add(FullSkillList(_skillListIds));
@@ -411,9 +414,28 @@ public sealed partial class InstanceSessionPoe2
     // the socket number 0..4). A drag from the skill slots themselves is refused for now.
     private IReadOnlyList<byte[]> GemPanelDrag(InstanceGemsPoe2.GemPanelDrag drag)
     {
-        // TEMP DIAGNOSTIC (gem panel drag): print the message with the state it names; remove once the 1.0 fields are pinned.
-        Console.WriteLine($"[gems] panel drag key=0x{drag.Key:X8} a={drag.A} b={drag.B} c={drag.C} d={drag.D} e=0x{drag.E:X2} f=0x{drag.F:X2} cursor={(_cursor.Items.FirstOrDefault() is { } first ? first.Id.ToString() : "-")} slots=[{string.Join(",", _skillSlots.Items.Select(x => $"{x.X}:{x.Id}:{x.Item.TypeHash}"))}] main=[{string.Join(",", _mainInventory.Items.Select(x => $"{x.Id}@({x.X},{x.Y}):{x.Item.TypeHash}"))}]");
-        if (_cursor.Items.Count > 0) return [];
+        // Cursor item ids change on every pickup. Never resolve a stale drag against another
+        // inventory or guess a free slot when a cursor item is already in flight.
+        if (_cursor.Items.FirstOrDefault() is { } held)
+        {
+            if (HeldSkillGemItem() is null || drag.Key != held.Item.TypeHash) return [];
+            (uint x, uint y) = (drag.A, drag.B) == (_cursor.InventoryId, held.Id) ? (drag.C, drag.D)
+                : (drag.C, drag.D) == (_cursor.InventoryId, held.Id) ? (drag.A, drag.B)
+                : (uint.MaxValue, uint.MaxValue);
+            if (x >= InstanceGemsPoe2.SkillSlotCount || y != 0) return [];
+            return PlaceSkillGem(new InstanceItemsPoe2.Place(_skillSlots.InventoryId, x, y, false));
+        }
+        // 1.0 engraving names the selected support by hash, not the uncut item's hash.
+        // C/D are inventory and item ids. Never reinterpret a stale host id as a slot index.
+        if (InventoryOf(drag.A) is { } source && source != _cursor && source != _skillSlots
+            && source.Find(drag.B) is { } input && _gemTable.UncutByHash(input.Item.TypeHash) is { } uncut)
+        {
+            if (_gemTable.FindHash(drag.Key) is not { } selected || !CanEngraveSupport(uncut, selected)) return [];
+            if (drag is { C: 0, D: 0, E: 0xff, F: 0xff }) return CutSupport(source, input, selected);
+            if (drag.C != _skillSlots.InventoryId || drag.E != 0xff || drag.F >= InstanceGemsPoe2.SupportSocketCount
+                || _skillSlots.Find(drag.D) is not { } host || !_gems.ContainsKey(host.X)) return [];
+            return InstallPanelSupport(source, input, selected, 1, host.X, drag.F);
+        }
         Poe2Inventory? from = null;
         Poe2Inventory.Entry entry = null!;
         uint[] target = [];
@@ -470,8 +492,14 @@ public sealed partial class InstanceSessionPoe2
         int socket = candidates.FirstOrDefault(s => !sockets.ContainsKey(s), -1);
         if (socket < 0) socket = Enumerable.Range(0, InstanceGemsPoe2.SupportSocketCount).FirstOrDefault(s => !sockets.ContainsKey(s), -1);
         if (socket < 0) return [];
-        if (sockets.Values.Any(s => s.Gem.Row == gem.Row)) return [];
-        int level = gem.SupportLevel(entry.Item.GemExperience);
+        return InstallPanelSupport(from, entry, gem, gem.SupportLevel(entry.Item.GemExperience), targetSlot, socket);
+    }
+
+    private IReadOnlyList<byte[]> InstallPanelSupport(Poe2Inventory from, Poe2Inventory.Entry entry,
+        Poe2Gems.Gem gem, int level, byte targetSlot, int socket)
+    {
+        var sockets = _supports.TryGetValue(targetSlot, out var existing) ? existing : new SortedDictionary<int, (Poe2Gems.Gem Gem, int Level)>();
+        if (sockets.ContainsKey(socket) || sockets.Values.Any(s => s.Gem.Row == gem.Row)) return [];
         if (!SupportsPoe2.Compatible(_gems[targetSlot].Gem, [.. sockets.Values, (gem, level)]).Any(s => s.Gem.Row == gem.Row)) return [];
         if (_skillSlots.Items.FirstOrDefault(e => e.X == targetSlot) is not { } slotEntry) return [];
         if (from.Take(entry.Id, 1) is not { } taken) return [];

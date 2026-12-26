@@ -202,6 +202,11 @@ public static class InstanceGemsPoe2
     /// <summary>Inventories row 62 "SkillSlots1" (InventoryType 41, 15 × 1), where PoE2 keeps the socketed skill gems.</summary>
     public const byte SkillSlotsRow = 62, SkillSlotCount = 15;
 
+    // Stats.dat 1.0, row + 1. Keep the counter on the individual skill record.
+    internal static uint ComboRequiredStat => Poe2Build.Stat(19180);
+    internal static uint ComboCurrentStat => Poe2Build.Stat(20045);
+    internal static uint ComboStackingStat => Poe2Build.Stat(20046);
+
     public static uint SkillSlotsInventoryId => InstanceInventoriesPoe2.InventoryId(SkillSlotsRow);
 
     /// <summary>The first skill id of the socketed gems: slot n's gem has <see cref="FirstGemSkillId"/> + n, after the
@@ -256,6 +261,8 @@ public static class InstanceGemsPoe2
         // without them its volley fired the innate one projectile while the server flew the gem's and supports' count.
         var projectile = World.Poe2SkillRecordStats.PlayerProjectileStats(SkillCooldownPoe2.SkillStats(gem, level),
             gem.Effect.Sets is [var set, ..] ? set.Flags : null, gem.Effect.Types, modifiers.AdditionalProjectiles);
+        if (Poe2Build.Is100 && modifiers.ComboRequired > 0)
+            projectile = [.. projectile, (ComboRequiredStat, modifiers.ComboRequired), (ComboStackingStat, 1), (ComboCurrentStat, 0)];
         return new(FirstGemSkillId + (uint)slot, rows.EffectsPerLevelRow, rows.StatSetRows[0], stats, hand?.Source ?? 0,
             AdditionalStatSetRows: rows.StatSetRows.Count > 1 ? [.. rows.StatSetRows.Skip(1)] : null, Minion: gem.Effect.Minion,
             Supports: refs.Count > 0 ? refs : null, CooldownMs: (uint)Math.Max(0, cooldown.BaseMs),

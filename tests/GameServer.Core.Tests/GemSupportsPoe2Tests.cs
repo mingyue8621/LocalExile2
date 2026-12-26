@@ -135,6 +135,7 @@ public class GemSupportsPoe2Tests
         Assert.Equal(InstanceGemsPoe2.SupportSocketCount, socketed.Item.Sockets.Count);
         Assert.Null(socketed.Item.Sockets[0].Gem);
         Assert.Equal(Brutality.Hash, socketed.Item.Sockets[1].Gem!.TypeHash);
+        Assert.Equal(GameServer.Core.Protocol.Poe2Build.Is100 ? 7 : 0, socketed.Item.Sockets[1].Gem!.Payload()[^4]);
         Assert.Equal([Poe2Gems.Encode(589, 1, 0), Poe2Gems.EncodeSupport(4100, 1, 0, 1)], session.Gems);
         Assert.Equal(session.Gems, saved[^1]);
         var skill = InstanceGemsPoe2.Skill(RollingSlam, 1, 0, InstanceGemsPoe2.HandOf(WarriorSkills), [(Brutality, 1)])!;
@@ -144,6 +145,7 @@ public class GemSupportsPoe2Tests
 
         Assert.Equal(["00DE", "00DE", "02F9"], Ids(taken));
         Assert.Equal(Brutality.Hash, session.Held!.Item.TypeHash);
+        Assert.Equal(0, session.Held.Item.Payload()[^4]);
         Assert.Null(session.SkillSlots.Single().Item.Sockets[1].Gem);
         Assert.Equal([Poe2Gems.Encode(589, 1, 0)], session.Gems);
     }
@@ -368,6 +370,55 @@ public class GemSupportsPoe2Tests
         Assert.Equal(RollingSlam.Hash, session.Held!.Item.TypeHash);
     }
 
+    [Fact]
+    public void A_panel_drag_can_return_the_exact_cursor_gem_after_a_bag_round_trip()
+    {
+        var session = InWorld();
+        session.Handle(GridPickUp(SkillSlots, session.SkillSlots.Single().Id), 0);
+        session.Handle(GridPlace(MainInventory, 2, 2), 0);
+        session.Handle(Hold(session, RollingSlam.Hash), 0);
+        var held = session.Held!;
+        uint cursor = InstanceInventoriesPoe2.InventoryId(InstanceInventoriesPoe2.CursorRow);
+        Assert.Empty(session.Handle(PanelDrag(RollingSlam.Hash, cursor, held.Id + 1, 3, 0), 0));
+        Assert.Empty(session.Handle(PanelDrag(RollingSlam.Hash, cursor, held.Id, 15, 0), 0));
+        Assert.Equal(held, session.Held);
+        var reply = session.Handle(PanelDrag(RollingSlam.Hash, cursor, held.Id, 3, 0), 0);
+        Assert.Equal(["00DE", "00DE", "02F9", "0066"], Ids(reply));
+        Assert.Null(session.Held);
+        Assert.Equal(3, Assert.Single(session.SkillSlots).X);
+        Assert.Equal([Poe2Gems.Encode(589, 1, 3)], session.Gems);
+    }
+
+    [Fact]
+    public void A_held_skill_can_swap_with_an_occupied_panel_item_without_losing_its_support()
+    {
+        var session = InWorld(null, [Poe2Gems.Encode(589, 1, 0), Poe2Gems.Encode(589, 1, 3)], Brutality.Hash);
+        session.Handle(Hold(session, Brutality.Hash), 0);
+        session.Handle(Put(SkillSlots, session.SkillSlots.Single(e => e.X == 0).Id, 1), 0);
+        session.Handle(GridPickUp(SkillSlots, session.SkillSlots.Single(e => e.X == 0).Id), 0);
+        uint cursor = InstanceInventoriesPoe2.InventoryId(InstanceInventoriesPoe2.CursorRow);
+        Assert.NotEmpty(session.Handle(PanelDrag(RollingSlam.Hash, 3, 0, cursor, session.Held!.Id), 0));
+        var equipped = Assert.Single(session.SkillSlots);
+        Assert.Equal(3, equipped.X);
+        Assert.Equal(Brutality.Hash, equipped.Item.Sockets[1].Gem!.TypeHash);
+        Assert.Null(session.Held!.Item.Sockets[1].Gem);
+        Assert.NotEmpty(session.Handle(GridPlace(SkillSlots, 0, 0), 0));
+        Assert.Equal(2, session.SkillSlots.Count);
+        Assert.Null(session.Held);
+    }
+
+    [Fact]
+    public void A_bag_item_id_matching_another_panel_item_does_not_redirect_the_drop()
+    {
+        var session = InWorld(null, null, RollingSlam.Hash);
+        uint bag = session.MainInventory.Single().Id;
+        Assert.Equal(session.SkillSlots.Single().Id, bag);
+        session.Handle(Hold(session, RollingSlam.Hash), 0);
+        Assert.NotEmpty(session.Handle(Put(MainInventory, bag, 3), 0));
+        Assert.Null(session.Held);
+        Assert.Equal(new byte[] { 0, 3 }, session.SkillSlots.Select(e => e.X).Order());
+    }
+
     static byte[] PanelDrag(uint key, uint a, uint b, uint c, uint d, byte e = 0xff, byte f = 0xff) =>
         [.. Convert.FromHexString("006100" + key.ToString("X8") + a.ToString("X8") + b.ToString("X8") + c.ToString("X8") + d.ToString("X8")), e, f];
 
@@ -406,6 +457,50 @@ public class GemSupportsPoe2Tests
         Assert.Equal(RollingSlam.Hash, slot.Item.TypeHash);
         Assert.Equal([Poe2Gems.Encode(589, 1, 3)], session.Gems);
         Assert.Contains(session.PlayerSkills, s => s.Id == InstanceGemsPoe2.FirstGemSkillId + 3);
+    }
+
+    [Fact]
+    public void Engraving_a_support_into_a_skill_uses_the_named_item_and_socket_and_saves_it()
+    {
+        var saved = new List<IReadOnlyCollection<int>>();
+        var session = InWorld(saved, [Poe2Gems.Encode(589, 1, 4)], UncutSupport.Hash);
+        uint source = session.MainInventory.Single().Id;
+        uint host = session.SkillSlots.Single().Id;
+        var request = PanelDrag(Brutality.Hash, MainInventory, source, SkillSlots, host, 0xff, 0);
+        Assert.Equal(["00DE", "00DE", "02F9"], Ids(session.Handle(request, 0)));
+        Assert.Empty(session.MainInventory);
+        Assert.Null(session.Held);
+        var renewed = Assert.Single(session.SkillSlots);
+        Assert.NotEqual(host, renewed.Id);
+        Assert.Equal(Brutality.Hash, renewed.Item.Sockets[0].Gem!.TypeHash);
+        Assert.Equal([Poe2Gems.Encode(589, 1, 4), Poe2Gems.EncodeSupport(4100, 1, 4, 0)], saved[^1]);
+        Assert.Empty(session.Handle(request, 0));
+        Assert.Equal(Brutality.Hash, InWorld(null, saved[^1]).SkillSlots.Single().Item.Sockets[0].Gem!.TypeHash);
+    }
+
+    [Fact]
+    public void Invalid_support_engraving_never_spends_the_uncut_or_redirects_to_a_free_socket()
+    {
+        var session = InWorld(null, [Poe2Gems.Encode(589, 1, 4), Poe2Gems.EncodeSupport(4100, 1, 4, 0)], UncutSupport.Hash);
+        var source = session.MainInventory.Single();
+        var host = session.SkillSlots.Single();
+        foreach (var (key, target, socket) in new[] { (MagnifiedArea.Hash, 4u, 1), (MagnifiedArea.Hash, host.Id, 0),
+            (MagnifiedArea.Hash, host.Id, 2), (Brutality.Hash, host.Id, 1), (RollingSlam.Hash, host.Id, 1) })
+            Assert.Empty(session.Handle(PanelDrag(key, MainInventory, source.Id, SkillSlots, target, 0xff, (byte)socket), 0));
+        Assert.Equal(source, session.MainInventory.Single());
+        Assert.Equal(host, session.SkillSlots.Single());
+        Assert.NotEmpty(session.Handle(PanelDrag(MagnifiedArea.Hash, MainInventory, source.Id, SkillSlots, host.Id, 0xff, 1), 0));
+        Assert.Equal(MagnifiedArea.Hash, session.SkillSlots.Single().Item.Sockets[1].Gem!.TypeHash);
+    }
+
+    [Fact]
+    public void Engraving_without_a_target_puts_the_support_in_the_bag()
+    {
+        var session = InWorld(null, null, UncutSupport.Hash);
+        var request = PanelDrag(Brutality.Hash, MainInventory, session.MainInventory.Single().Id, 0, 0);
+        Assert.Equal(["00DE", "00DE"], Ids(session.Handle(request, 0)));
+        Assert.Equal(Brutality.Hash, session.MainInventory.Single().Item.TypeHash);
+        Assert.Null(session.SkillSlots.Single().Item.Sockets[0].Gem);
     }
 
     // Dragging a support gem from the main inventory onto a socketed skill gem's socket: the support leaves the bag,
