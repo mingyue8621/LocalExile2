@@ -241,7 +241,7 @@ code ID because its wire ID already means something else on the older client.
 | `0xf1` | `0xf1` | MoveStashTab | u8 route, u8 kind, u16 tab, u16 folder | `0x142102fb0` | 13 | Handled (stash folders) |
 | `0xf2` | `0xf2` | - | writer: `2 1 1 2` | `0x1402ac600` |  | Not handled (catalogued, not seen live) |
 | `0xf3` | `0xf3` | - | writer: `2 1 1 c141d08330` | `0x142103110` |  | Not handled (catalogued, not seen live) |
-| `0xf4` | `0xf4` | - | writer: `2 1 1 2 1 1 1 c140140ee0 c140152c00 c141046060 c140152c00 c140191210 c141046060 c140152c00 c140140ec0 c14010c060 c142c26cc0` | `0x1402a0750` (+1) |  | Not handled (catalogued, not seen live) |
+| `0xf4` | `0xf4` | SetStashAffinities | 1.0 wire `0x102`, route, kind, u16 tab, count, pairs of affinity ID and enabled byte | `0x1402a0750` (+1) | Single changes observed for Gems and Socketables | Purchased personal tabs, persisted with tab settings |
 | `0xf8` | `0xf8` | AtlasTraverse | u8 route, i32 x, i32 y: a node's Location (the Traverse button of the Atlas panel's popup; 1.0 wire `0x106`) | `0x140c07300` (+1) |  | Refused (WORLD-10: read with Game_POE2_ENDGAME=1, a chat line, nothing opened or spent) |
 | `0xf9` | `0xf9` | - | writer: `2 1 1` | `0x1404ef5b0` |  | Not handled (catalogued, not seen live) |
 | `0xfa` | `0xfa` | - | writer: `2 1 4 4` | `0x140642760` |  | Not handled (catalogued, not seen live) |

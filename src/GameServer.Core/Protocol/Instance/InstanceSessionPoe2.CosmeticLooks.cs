@@ -4,7 +4,7 @@ namespace GameServer.Core.Protocol.Instance;
 
 /// <summary>
 /// The worn cosmetics drawn (PORTING-POE2.md, wave 94; <see cref="Poe2CosmeticLooks"/> has the data): off unless the
-/// Gateway gives the session a table (<c>Game_POE2_MTX_DRAW=1</c>). The worn table (0x226) alone draws nothing on the
+/// Gateway gives the session a table (opt out with <c>Game_POE2_MTX_DRAW=0</c>). The worn table (0x226) alone draws nothing on the
 /// model: the skins, attachments and weapon effects go in the player's Inventories records (0x2f9 to component 8, as an
 /// equipment change sends them), the cosmetic-only visual slots as records of their own; a worn pet is an object that
 /// follows the player; footprints, apparitions and the like are the player's stats. Each goes out on entering an area

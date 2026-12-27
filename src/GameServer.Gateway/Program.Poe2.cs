@@ -400,9 +400,10 @@ partial class Program
                 // turns the owned lists and the worn table off again (the shop then works without them, no Equip).
                 session.SetUpCosmetics(ticket.Cosmetics, worn => _ = SavePoe2Cosmetics(remote, opening.Ticket, worn));
                 session.SendOwnedLists = Environment.GetEnvironmentVariable("Game_POE2_MTX_LISTS") != "0";
-                // Wave 94: the worn cosmetics drawn (skins, weapon effects, attachments, pets, stats), off unless
-                // Game_POE2_MTX_DRAW=1 (data/poe2/mtx-looks.json, scripts/re/poe2/mtx_looks.py).
+                // Worn records alone update the panel. The model needs a separate visual table.
                 if (Poe2CosmeticLooks.Enabled) session.CosmeticLooks = Poe2CosmeticLooks.Current;
+                if (ticket.Cosmetics is { Count: > 0 } && session.CosmeticLooks is not { Count: > 0 })
+                    Console.WriteLine($"[gateway] {remote} worn cosmetics have no model data: check {Poe2CosmeticLooks.DefaultPath} and Game_POE2_MTX_DRAW");
                 session.CosmeticLog = line => Console.WriteLine($"[gateway] {remote} cosmetics: {line}");
                 session.ShopLog = line => Console.WriteLine($"[gateway] {remote} shop: {line}");
                 // Bundles grant their parts (data/poe2/mtx-bundles.json, from the client's cached catalogue by mtx.py).
@@ -1254,7 +1255,7 @@ partial class Program
     {
         InstanceProtocolPoe2.LocalPlayerId => "0x24 local player",
         InstanceProtocolPoe2.CreateObjectId => $"0x2f7 object 0x{message[2] << 24 | message[3] << 16 | message[4] << 8 | message[5]:x} ({message.Length} B)",
-        InstanceInventoriesPoe2.AddInventoryId => $"0xdf × {message.Length / InstanceInventoriesPoe2.AddInventoryLength} inventories",
+        InstanceInventoriesPoe2.AddInventoryId => $"0xdf × {InstanceInventoriesPoe2.RegistrationCount(message)} inventories",
         InstanceProtocolPoe2.EnterAreaId => "0x23 enter area",
         InstanceProtocolPoe2.ChangeAreaId => $"0x2f1 change area to 0x{message[3] << 8 | message[4]:x4}",
         InstanceProtocolPoe2.FrameLengthId => $"0x2f5 frame length {message[2]} ms, then 0x2f4 every frame",

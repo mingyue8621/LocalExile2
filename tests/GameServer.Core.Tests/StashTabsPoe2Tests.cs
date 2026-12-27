@@ -80,6 +80,31 @@ public class StashTabsPoe2Tests
     static byte[] MoveTab(ushort tab, ushort folder) =>
         new LoginWriter().U16(InstanceStashPoe2.MoveTabId).U8(0).U8(0).U16(tab).U16(folder).ToArray();
 
+    [Fact]
+    public void AffinitySettingsSurviveRenameAndReloadAndMoveBetweenTabs()
+    {
+        var saves = new Saves();
+        var session = InWorld(100, saves, bought: [new(1, "P"), new(3, "C"), new(9, "F"), new(18, "G"), new(19, "R")]);
+        var wire = Convert.FromHexString("010200000007011201010200000008011301");
+        var split = InstanceSessionPoe2.Split(wire, out var rest, Poe2WireIds.Client100);
+        Assert.Equal(wire.Length, rest);
+        Assert.Equal(2, split.Count);
+        Assert.Empty(InstanceSessionPoe2.Split(wire.AsSpan(0, 8), out _, Poe2WireIds.Client100));
+        foreach (var msg in split) Assert.Single(session.Handle(msg, 0));
+        session.Handle(Rename(7, "Gems"), 1);
+        var saved = saves.Tabs.Last().Tabs;
+        Assert.Equal(1u << 18, saved[3].Affinities);
+        Assert.Equal(1u << 19, saved[4].Affinities);
+        var restored = InWorld(100, bought: saved);
+        Assert.Equal(1u << 18, InstanceStashPoe2.Tabs(bought: restored.BoughtStashTabs)[7].Affinities);
+        restored.Handle(Convert.FromHexString("00F400000004011201"), 2);
+        Assert.Equal(0u, restored.BoughtStashTabs[3].Affinities);
+        Assert.Equal(1u << 18, restored.BoughtStashTabs[0].Affinities);
+        restored.Handle(Convert.FromHexString("00F400000004011200"), 3);
+        Assert.Equal(0u, restored.BoughtStashTabs[0].Affinities);
+        Assert.Equal(1u << 19, restored.BoughtStashTabs[4].Affinities);
+    }
+
     static byte[] Colour(ushort tab, uint colour) =>
         new LoginWriter().U16(InstanceStashTabsPoe2.ColourTabId).U8(0).U8(0).U16(tab).U32(0).U32(0).U32(colour).ToArray();
 
@@ -902,6 +927,12 @@ public class StashTabsPoe2Tests
             Assert.True(renamed.Ok);
             Assert.Equal(60u, resolved.ShopPoints);                  // the rename kept the purchase's points
             Assert.Equal([new SavedStashTab(InstanceStashTabsPoe2.PremiumStash, "Maps", 7)], resolved.StashTabs);
+            var configured = new SavedStashTab(InstanceStashTabsPoe2.PremiumStash, "Maps", 7, 1u << 18);
+            Assert.True(directory.Handle(new() { Op = "set_stash_tabs", Ticket = info.U32_38,
+                StashTabs = [configured] }).Ok);
+            var again = directory.Handle(new() { Op = "resolve", Ticket = info.U32_38 });
+            Assert.Equal([configured], again.StashTabs);
+            Assert.Equal(60u, again.ShopPoints);
             Assert.False(accounts.SetStashTabs("Nobody", [], null).Ok);
         }
         finally

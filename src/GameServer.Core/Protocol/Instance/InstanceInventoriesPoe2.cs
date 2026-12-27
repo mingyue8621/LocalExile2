@@ -136,6 +136,26 @@ public static class InstanceInventoriesPoe2
     /// <summary>The length of an <see cref="AddInventory"/> with a sub-stash key.</summary>
     public const int AddSubStashInventoryLength = AddInventoryLength + 8;
 
+    // The flags follow the two-byte id, route, manager, inventory id, kind, row and dimensions.
+    public static int RegistrationLength(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < AddInventoryLength || (data[0] << 8 | data[1]) != AddInventoryId)
+            throw new InvalidDataException("Invalid inventory registration header");
+        int length = (data[12] & SubStashFlag) != 0 ? AddSubStashInventoryLength : AddInventoryLength;
+        return data.Length >= length ? length : throw new InvalidDataException("Truncated sub-stash registration");
+    }
+
+    public static int RegistrationCount(ReadOnlySpan<byte> batch)
+    {
+        int count = 0;
+        while (!batch.IsEmpty)
+        {
+            batch = batch[RegistrationLength(batch)..];
+            count++;
+        }
+        return count;
+    }
+
     /// <summary>S→C 0xdf for an inventory; with <paramref name="subStash"/>, a stash sub-stash's (a Map tab's page, a
     /// Unique tab's category): flag bit 3 and the key, raw little-endian, as the tab record's u64.</summary>
     public static byte[] AddInventory(uint inventoryId, Slot slot, byte manager = 0, ulong? subStash = null)

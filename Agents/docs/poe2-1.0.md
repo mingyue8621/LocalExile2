@@ -324,6 +324,23 @@ includes NPC component layouts without live verification. Leave proximity kill c
 off. With the local default seed, G4_8b uses 2 and G6_6_2 uses 3 to avoid overlap
 failures. G5_15 still fails terrain fill on the tested client data.
 
+## Shop data and stash affinities
+
+Use `install_data.py --shop` with a populated local PoE2 ShopData cache to stage
+`mtx.json`, `mtx-looks.json`, `mtx-bundles.json` and `mystery-boxes.json`. Check the generator logs for
+parts missing from the client tables. Unresolved bundles must not grant partial contents.
+Restart Auth and Gateway after installing the staged files. Keep all four files private.
+On 1.0 and 1.0.1 the looks table enables model updates and character previews by default.
+Use `Game_POE2_MTX_DRAW=0` to disable drawing. Check the gateway's cosmetics log for
+skin references on entry and after changing a skin. An equipped armour skin needs a base item.
+
+Test an affinity by selecting Gems on a purchased Gem tab, renaming it, and reconnecting.
+Assign Gems to another eligible personal tab and verify only the new owner has it.
+
+On login the gateway translates each inventory registration from code ID 223 to wire
+ID 236. Registrations are 14 bytes, or 22 when flag 0x08 adds a sub-stash key. Check
+re-entry with Map or Unique tabs and verify that every key survives translation.
+
 ## Support gem sockets
 
 The code of a socket (the Sockets component's byte is code × 2, plus 1 when it holds an item) says what the client puts

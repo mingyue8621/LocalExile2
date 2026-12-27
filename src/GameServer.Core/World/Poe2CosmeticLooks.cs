@@ -25,9 +25,12 @@ public sealed class Poe2CosmeticLooks
 {
     public const string DefaultPath = "data/poe2/mtx-looks.json";
 
-    /// <summary>Whether worn cosmetics are drawn (env <c>Game_POE2_MTX_DRAW=1</c>; off by default: the model, the
-    /// character screen and the world show no cosmetic, as before wave 94).</summary>
-    public static bool Enabled { get; set; } = Environment.GetEnvironmentVariable("Game_POE2_MTX_DRAW") == "1";
+    /// <summary>Draw equipped cosmetics when a matching 1.0 looks table is installed. An explicit setting wins.</summary>
+    public static bool Enabled { get; set; } = ShouldDraw(Environment.GetEnvironmentVariable("Game_POE2_MTX_DRAW"),
+        Protocol.Poe2Build.Is100, File.Exists(DefaultPath));
+
+    public static bool ShouldDraw(string? setting, bool currentProfile, bool hasTable) =>
+        setting is null ? currentProfile && hasTable : setting == "1";
 
     /// <summary>The visual slots only cosmetics fill (MicrotransactionSlot _7 values no Inventories row has).</summary>
     public static readonly IReadOnlySet<byte> CosmeticOnlySlots = new HashSet<byte> { 7, 18, 19, 20, 21, 22, 26 };

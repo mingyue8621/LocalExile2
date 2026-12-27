@@ -39,6 +39,7 @@ LATER_STEPS = {
 }
 OPTIONAL_STEPS = {**LATER_STEPS, "monster_varieties_endgame": ("monster_varieties", {"POE2_ENDGAME": "1"})}
 EXTRA_OUTPUTS = {"monster_varieties_later": ["monster-packs-later"],
+                 "mtx": ["mtx-bundles"],
                  "monster_varieties_endgame": ["monster-packs-endgame"],
                  "passives": ["gold-respec-prices"], "mods": ["words"],
                  "monster_varieties": ["default-monster-stats", "monster-packs"]}
@@ -70,7 +71,7 @@ def preflight(args, steps, steamdump, levelgen):
     if not any((p / "Tools/ooz/ooz_worker.mjs").is_file() for p in steamdump.parents):
         errors.append("Build SteamDump inside the checkout containing Tools/ooz/ooz_worker.mjs.")
     inputs = [HERE / (name + ".py") for name in STEPS + ["dat", "extractor", "geometry_attacks", "spawned_objects"]]
-    for name in ("client_tables", "bosses_late"):
+    for name in ("client_tables", "bosses_late", "mtx", "mtx_looks", "mystery_boxes"):
         if name in steps:
             inputs.append(HERE / (name + ".py"))
     inputs.extend([HERE.parent / "ot_components.py", HERE / "buff-lists.json"])
@@ -152,6 +153,9 @@ def validate(data, name, build):
             rows = json.load(source)
         if not isinstance(rows, (dict, list)) or not rows:
             raise ValueError(f"Empty or invalid output: {relative}")
+        if name == "mtx_looks" and (not isinstance(rows, dict) or not all(
+                isinstance(rows.get(key), list) and rows[key] for key in ("slots", "looks"))):
+            raise ValueError("Missing cosmetic slots or looks")
         if name in ("animation_clips", "player_clips"):
             # The standalone scripts stamp an old, fixed Steam build.
             rows["build"] = build
@@ -218,6 +222,7 @@ def main():
     parser.add_argument("--stage", type=Path, help="New directory, default artifacts/poe2-<random>")
     parser.add_argument("--through", choices=STEPS, default=STEPS[-1], help="Stop after this step for a partial trial")
     parser.add_argument("--keep", action="store_true", help="Keep extracted files in the stage's cache directory")
+    parser.add_argument("--shop", action="store_true", help="Include cosmetics, bundles and boxes using the local PoE2 ShopData cache")
     parser.add_argument("--later-acts", action="store_true", help="Include campaign monsters, packs and NPCs beyond Act 1")
     parser.add_argument("--endgame", action="store_true", help="Index endgame map pack references in a separate pair of files")
     parser.add_argument("--late-bosses", action="store_true", help="Include late boss records for the private script tests")
@@ -242,6 +247,8 @@ def main():
         steps.append("monster_varieties_endgame")
     if args.client_tables:
         steps.append("client_tables")
+    if args.shop:
+        steps.extend(["mtx", "mtx_looks", "mystery_boxes"])
     if args.late_bosses:
         if args.through != STEPS[-1]:
             parser.error("--late-bosses requires the full base stage")

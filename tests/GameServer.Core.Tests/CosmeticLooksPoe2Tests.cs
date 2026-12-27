@@ -141,6 +141,15 @@ public class CosmeticLooksPoe2Tests
         Assert.Equal("02010000" + "00000000" + "0100" + "0002" + "00" + "00", Convert.ToHexString(otter[^14..]));
     }
 
+    [Theory]
+    [InlineData(null, true, true, true)]
+    [InlineData(null, true, false, false)]
+    [InlineData(null, false, true, false)]
+    [InlineData("0", true, true, false)]
+    [InlineData("1", false, true, true)]
+    public void DrawInstalledLooksByDefaultOnCurrentProfiles(string? setting, bool current, bool installed, bool expected) =>
+        Assert.Equal(expected, Poe2CosmeticLooks.ShouldDraw(setting, current, installed));
+
     [Fact]
     public void The_preview_is_dressed_only_when_drawing_is_on()
     {

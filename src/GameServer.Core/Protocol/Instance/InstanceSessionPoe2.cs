@@ -481,6 +481,8 @@ public sealed partial class InstanceSessionPoe2
         // The tab settings: a premium tab's (or a folder's) name, a premium tab's colour (wave 57).
         if (InWorld && InstanceStashTabsPoe2.ReadRenameTab(message) is { } rename) return RenameStashTab(rename.Kind, rename.Tab, rename.Name);
         if (InWorld && InstanceStashTabsPoe2.ReadColourTab(message) is { } colour) return ColourStashTab(colour.Kind, colour.Tab, colour.Colour);
+        if (InWorld && InstanceStashTabsPoe2.ReadAffinities(message) is { } affinities)
+            return SetStashAffinities(affinities.Tab, affinities.Enable, affinities.Disable);
         if (InWorld && InstanceEquipmentPoe2.ReadSwapWeaponSet(message) is byte weaponSet) return SwapWeaponSet(weaponSet);
         // 0x70 names the inventory: a right-click in the main inventory uses the item there (a quest item, wave 50).
         // A right-click on a skill slot's gem (0x70 naming the skill slots) takes the gem off to the cursor as the
@@ -1195,7 +1197,7 @@ public sealed partial class InstanceSessionPoe2
         FixedLengths.ContainsKey(id) || id == InstanceMovementPoe2.DirectionMoveId || id == InstanceSkillsPoe2.UseSkillId
         || id == InstanceNpcsPoe2.BuyId || id == InstanceNpcsPoe2.RewardPickId || id == InstanceStashPoe2.QuickDepositAffinityId
         || id == InstanceShopPoe2.PurchaseId || id == InstanceShopPoe2.ChatId || id == InstanceStashTabsPoe2.RenameTabId
-        || InstanceGuildPoe2.IsFramed(id) || Poe2ClientMessages.CanFrame(id);
+        || id == InstanceStashTabsPoe2.SetAffinitiesId || InstanceGuildPoe2.IsFramed(id) || Poe2ClientMessages.CanFrame(id);
 
     /// <summary>
     /// Splits decrypted client bytes into messages: the fixed-length ids above and 0x63. Stops at the first other id
@@ -1229,6 +1231,7 @@ public sealed partial class InstanceSessionPoe2
             else if (id == InstanceShopPoe2.ChatId) length = InstanceShopPoe2.ChatLength(tail) ?? 0;
             else if (InstanceGuildPoe2.IsFramed(id)) length = InstanceGuildPoe2.Length(tail) ?? 0;   // wave 60
             else if (id == InstanceStashTabsPoe2.RenameTabId) length = InstanceStashTabsPoe2.RenameTabLength(tail) ?? 0;
+            else if (id == InstanceStashTabsPoe2.SetAffinitiesId) length = InstanceStashTabsPoe2.AffinitiesLength(tail) ?? 0;
             else if (id == InstanceAsyncTradePoe2.SetPriceId) length = InstanceAsyncTradePoe2.SetPriceLength(tail) ?? 0;   // wave 109
             else if (id == InstanceAsyncTradePoe2.PriceAndMoveId) length = InstanceAsyncTradePoe2.PriceAndMoveLength(tail) ?? 0;
             // The messages wave 87 decoded (Poe2ClientMessages): framed so the split goes on past them.

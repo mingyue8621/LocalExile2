@@ -168,6 +168,30 @@ public sealed partial class InstanceSessionPoe2
     private byte[] StashList(byte kind) => kind == InstanceStashPoe2.TradeKind
         ? InstanceStashPoe2.TabList(TradeStashTabs(), InstanceStashPoe2.TradeKind) : InstanceStashPoe2.TabList(StashTabs());
 
+    private IReadOnlyList<byte[]> SetStashAffinities(ushort tab, uint enable, uint disable)
+    {
+        int target = (StorageOf(InstanceStash.Personal, tab) ?? -1) - InstanceStashPoe2.TabCount;
+        if (target < 0 || target >= _boughtTabs.Count) return [];
+        // StashTabAffinities.ShowInStashes: general tabs and the matching specialised tabs.
+        byte type = _boughtTabs[target].Type;
+        uint allowed = 0;
+        foreach (int id in new[] { 0, 1, 3, 4, 5, 8, 9, 14, 15, 17, 18, 19, 20, 21 })
+            if (Poe2StashLayouts.IsGeneral(type) || type == (id switch { 0 => 23, 1 => 24, 14 => 22, _ => id })
+                || (id == 8 && type == 11)) allowed |= 1u << id;
+        if ((enable & ~allowed) != 0) return [StashList(InstanceStash.Personal)];
+        bool changed = false;
+        for (int i = 0; i < _boughtTabs.Count; i++)
+        {
+            var saved = _boughtTabs[i];
+            uint next = i == target ? (saved.Affinities | enable) & ~disable : saved.Affinities & ~enable;
+            if (next == saved.Affinities) continue;
+            _boughtTabs[i] = saved with { Affinities = next };
+            changed = true;
+        }
+        if (changed) _onStashTabs?.Invoke([.. _boughtTabs], null);
+        return [StashList(InstanceStash.Personal)];
+    }
+
     // C→S 0xee: a premium tab's colour, the u32 the client keeps at the record's +0x2c and is sent back there.
     private IReadOnlyList<byte[]> ColourStashTab(byte kind, ushort tab, uint colour)
     {
