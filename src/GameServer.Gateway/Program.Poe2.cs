@@ -47,6 +47,9 @@ partial class Program
         : GameServer.Core.Protocol.Poe2Build.Is101 ? Poe2WireIds.Client101
         : GameServer.Core.Protocol.Poe2Build.Is100 ? Poe2WireIds.Client100 : Poe2WireIds.Client055f;
 
+    // The server mods (Agents/docs/modding.md), from the mods folder or the one Game_POE2_MODS names (0: none).
+    static GameServer.Core.Modding.ModHost? Poe2Mods;
+
     static async Task<int> RunPoe2Gateway(int port, InstanceKeyring keyring)
     {
         Console.WriteLine($"[gateway] PoE2 profile {GameServer.Core.Protocol.Poe2Build.Profile}");
@@ -69,6 +72,10 @@ partial class Program
         Console.WriteLine($"[gateway] {questData.Definitions.Count} quests, {questData.Definitions.Values.Sum(q => q.States.Length)} stages, " +
             $"{gemData.Count} gems, {gemData.ClientTables.Counts.GetValueOrDefault("ActiveSkills")} active skills, " +
             $"{gemData.ClientTables.Counts.GetValueOrDefault("GrantedEffects")} effects");
+        Poe2Mods = GameServer.Core.Modding.ModHost.Load(Environment.GetEnvironmentVariable("Game_POE2_MODS") is { Length: > 0 } mods ? mods : "mods",
+            line => Console.WriteLine($"[gateway] mod {line}"));
+        using var modHost = Poe2Mods;
+        modHost.Watch();
         StartPoe2LaterActs();   // wave 90, Game_POE2_LATER_ACTS=1
         StartPoe2Endgame();     // wave 105, Game_POE2_ENDGAME=1
         using var cts = new CancellationTokenSource();
@@ -124,6 +131,9 @@ partial class Program
     // A client that has not sent its opening by then is dropped; unread client bytes above the cap close the connection.
     static readonly TimeSpan Poe2OpeningTimeout = TimeSpan.FromSeconds(10);
     const int Poe2UnreadCap = 64 * 1024;
+
+    // The client's table for the latency answers (Poe2LatencyAnswers), read once it is there.
+    internal static byte[]? Poe2LatencyMask;
 
     static async Task HandlePoe2Async(TcpClient client, InstanceKeyring keyring, CancellationToken stop)
     {
@@ -194,6 +204,11 @@ partial class Program
                 }
 
                 var ciphers = keyring.Ciphers(opening.Ticket);
+                // Without the table the client's ticks stay unanswered and its F1 network graph climbs.
+                var latency = (Poe2LatencyMask ??= Poe2LatencyAnswers.LoadMask()) is { } mask
+                    ? new Poe2LatencyAnswers(keyring.Key(opening.Ticket), mask) : null;
+                if (latency is null)
+                    Console.WriteLine($"[gateway] {remote} no {Poe2LatencyAnswers.DefaultPath}: the F1 network graph does not work (scripts/re/poe2/client_constants.py)");
                 var gate = new SemaphoreSlim(1, 1);
                 // The id as the client's build numbers it, encrypted in wire order (the caller holds the gate); the
                 // entry's inventories are one buffer of messages.
@@ -337,6 +352,7 @@ partial class Program
                     heldBlockers: Poe2HeldBlockers(remote, area, objects, Poe2QuestObjectTypes.Value))
                 {
                     StashLayouts = Poe2StashLayoutTable.Value,
+                    Mods = Poe2Mods,
                     OnTrade = inventorySaves.SaveTrade,
                     CommitWaystone = inventorySaves.CommitWaystone,
                     // The walk values for the client's monster path search (Poe2Pathfinder; Game_POE2_MONSTER_CLIENT_PATH).
@@ -371,7 +387,7 @@ partial class Program
                     // The server's NPC barks (S→C 0x1f2, Poe2Barks): on unless Game_POE2_BARKS=0.
                     Barks = Environment.GetEnvironmentVariable("Game_POE2_BARKS") != "0",
                     // The town portal (Program.Poe2TownPortal.cs): C→S 0xd0, Portal Scrolls, the portal back in town.
-                    Mods = LocalDrops.Value,
+                    DropSettings = LocalDrops.Value,
                     RequireMiller = Poe2CampaignStart && Poe2Bosses.Enabled,
                     TownPortalOn = Poe2TownPortalOn, TownPortalCast = Poe2TownPortalCast, TownPortalType = Poe2TownPortalType,
                     TownPortalCostsScroll = Poe2TownPortalCost, PortalCharacter = ticket.Character, PortalInstance = instance,
@@ -485,6 +501,17 @@ partial class Program
                     {
                         if (transferred) continue;
                         bool wasInWorld = session.InWorld;
+                        // On its own, not through Flush: it is no world message and ends no frame. What came before it
+                        // has been handled, so the graph shows that wait as well.
+                        if (latency is not null && Poe2LatencyAnswers.IsTick(message))
+                        {
+                            if (latency.Answer(message) is { } pong) await Send(pong, null);
+                            else
+                            {
+                                Console.WriteLine($"[gateway] {remote} the first latency tick does not decrypt: no answers, the F1 network graph does not work");
+                                latency = null;
+                            }
+                        }
                         // One bad message must cost that message only: a session bug used to take the whole
                         // connection down (and with it the client) mid-session. A dead socket still ends the read loop.
                         try
@@ -546,6 +573,7 @@ partial class Program
                         // No length for this id: drop the rest of the read (the client writes one message per chunk).
                         Console.WriteLine($"[gateway] {remote} C→S 0x{unread[0] << 8 | unread[1]:x4} not framed, {unread.Length} B dropped: {Convert.ToHexString(unread.AsSpan(0, Math.Min(unread.Length, 64)))}");
                         unread = [];
+                        latency?.TicksLost();
                     }
                     int got = await stream.ReadAsync(buffer, closed.Token);
                     if (got == 0) break;
@@ -971,6 +999,7 @@ partial class Program
         var notes = new List<string>();
         var exits = Poe2Areas.Exits(area, objects, notes, layout.Entrances, Poe2InAreaTags(layout), layout.RoomDestinations,
             Poe2LaterEntrancePoints(area, layout));
+        if (Poe2InAreaOn && area.Id == "G5_13") exits = CradleArenaExits(area, layout, exits);
         exits = [.. exits, .. Poe2Lifts(area, layout, notes)];
         foreach (var note in notes) Console.WriteLine($"[gateway] {remote} {id}: {note}");
         Console.WriteLine($"[gateway] {remote} {id}_seed{seed}: {objects.Count} objects ({layout.Source}), exits " +

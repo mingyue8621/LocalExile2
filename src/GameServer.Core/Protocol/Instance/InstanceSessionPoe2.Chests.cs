@@ -147,6 +147,7 @@ public sealed partial class InstanceSessionPoe2
         _onChests?.Invoke([.. _openedChests.Order()]);
         foreach (var m in ChestOpenedMessages(ChestId(i), closed, chest, PlayerId)) yield return m;
         List<Item> drops = chest.NoLoot ? [] : [.. RollChestDrops(chest)];
+        ModsDrops(drops, observationTime);
         // A quest chest's item (wave 102: the Lute Box's Lute), once, and the flags opening it sets.
         if (chest.QuestDrop is { } quest && !HadQuestItem(quest) && _itemTypes.TryGetValue(quest, out var questType))
             drops.Add(Poe2Items.Create(questType, 1));
@@ -193,6 +194,6 @@ public sealed partial class InstanceSessionPoe2
         var context = new Poe2DropContext(ChestLevel, rarity, Source: Poe2DropSource.Chest);
         int count = ChestItemCount(chest, _random);
         return Poe2Drops.RollItems(new Poe2DropTables(_itemTypes, _gemTable, _modTable), context, count,
-            chest.Breakable ? BreakableGoldPercent : ChestGoldPercent, _random).Select(Mods.Prepare);
+            chest.Breakable ? BreakableGoldPercent : ChestGoldPercent, _random).Select(DropSettings.Prepare);
     }
 }

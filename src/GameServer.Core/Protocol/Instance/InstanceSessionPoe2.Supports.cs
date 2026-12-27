@@ -40,19 +40,24 @@ public sealed partial class InstanceSessionPoe2
     {
         foreach (var skill in _player.Skills ?? [])
         {
-            if ((skill.Id == source) != consume) continue;
+            if (_finishers.ContainsKey(skill.Id) || (skill.Id == source) != consume) continue;
             int required = ComboStat(skill, InstanceGemsPoe2.ComboRequiredStat);
             if (required <= 0) continue;
             if (!consume && GemAttackOf(skill.Id) is { } gem && gem.Gem.Is("IsTempestBell")
                 && !AttacksPoe2.WeaponAllows(gem.Gem, AttackPoe2.WieldableOf(skill))) continue;
             int current = ComboStat(skill, InstanceGemsPoe2.ComboCurrentStat);
             int next = consume ? 0 : Math.Min(required, current + 1);
-            if (next == current) continue;
-            var updated = skill with { SkillStats = [.. skill.SkillStats!.Select(s =>
-                s.Key == InstanceGemsPoe2.ComboCurrentStat ? (s.Key, next) : s)] };
-            _player = _player with { Skills = [.. _player.Skills!.Select(s => s.Id == skill.Id ? updated : s)] };
-            _comboChanges.Add(skill.Id);
+            SetComboCount(skill, next);
         }
+    }
+
+    private void SetComboCount(GrantedSkillPoe2 skill, int next)
+    {
+        if (ComboStat(skill, InstanceGemsPoe2.ComboCurrentStat) == next || skill.SkillStats is null) return;
+        var updated = skill with { SkillStats = [.. skill.SkillStats!.Select(s =>
+            s.Key == InstanceGemsPoe2.ComboCurrentStat ? (s.Key, next) : s)] };
+        _player = _player with { Skills = [.. _player.Skills!.Select(s => s.Id == skill.Id ? updated : s)] };
+        _comboChanges.Add(skill.Id);
     }
 
     // A hit of `damage` from the skill `skillId` on the i-th monster, with its supports' on-hit effects; a skill without
@@ -68,7 +73,7 @@ public sealed partial class InstanceSessionPoe2
         }
         damage = ConditionalDamage(m, DamageType.Physical, i, damage);   // the weapon skills the server knows hit physical
         int before = _monsterLife[i];
-        foreach (var msg in DamageMonster(i, damage, now)) yield return msg;
+        foreach (var msg in DamageMonster(i, damage, now, stunScale: m.HitStunMore)) yield return msg;
         foreach (var msg in AfterSupportedHit(m, i, before, now)) yield return msg;
     }
 
@@ -81,7 +86,6 @@ public sealed partial class InstanceSessionPoe2
         int full = Math.Max(1, (int)_monsters[i].Object.Life);
         var conditions = new HashSet<string>();
         // The use already passed the threshold before paying mana. All hits of that use qualify.
-        if (m.ComboRequired > 0 && Poe2Build.Is100) conditions.Add("support_combo_finisher_damage_+%_final");
         if (_monsterLife[i] <= full * LowLifeFraction) conditions.Add(SupportsPoe2.Conditions.TargetLowLife);
         if (_monsterLife[i] >= full) conditions.Add(SupportsPoe2.Conditions.TargetFullLife);
         if (_playerLife <= _maximumLife * LowLifeFraction) conditions.Add(SupportsPoe2.Conditions.UserLowLife);
