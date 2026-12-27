@@ -299,7 +299,7 @@ public sealed partial class InstanceSessionPoe2
                     break;
                 }
                 double weaponReach = weapon.Range / UnitsPerCell;
-                double far = (weapon.Range + (combat?.AddedReach ?? 0)) / UnitsPerCell + (hits.Count > 1 ? RollCells : 0);
+                double far = (weapon.Range + (combat?.AddedReach ?? 0)) / UnitsPerCell;
                 for (int k = 0; k < hits.Count; k++)
                 {
                     var (min, max) = AttacksPoe2.Damage(weapon, hits[k]);

@@ -9,8 +9,8 @@ namespace GameServer.Core.Protocol.Instance;
 /// front of the player, rolls and slams again at 150 % further on. The client plays the action from the 0x1c8 echo and
 /// only the server's 0x1cf hits count; without them the slam was animated but harmless (live 2026-11-05).
 /// The geometry and timing are ours: hit k of n lands at (k + 1) / (n + 1) of the attack time; the first hit's centre
-/// is the weapon's reach towards the aim, the later ones' the reach plus the skill's added action distance plus
-/// <see cref="RollCells"/>; radii get <see cref="AreaSlack"/> for the estimates' error.
+/// is the weapon's reach towards the aim, the later ones' the reach plus the skill's attack_maximum_action_distance_+
+/// (AddedReach); radii get <see cref="AreaSlack"/> for the estimates' error.
 /// </summary>
 public sealed partial class InstanceSessionPoe2
 {
@@ -19,10 +19,6 @@ public sealed partial class InstanceSessionPoe2
 
     /// <summary>Cells added to an area's radius for the error of the walk and monster estimates (ours).</summary>
     public const double AreaSlack = ReachSlack;
-
-    /// <summary>How far a skill with several hits carries the player before its last one (Rolling Slam's roll), in
-    /// cells: our guess, the data has no roll distance.</summary>
-    public const double RollCells = 3;
 
     // A hit of an attack at the ground: it lands at At on the monsters within Radius cells of Centre, rolling damage
     // in [Minimum, Maximum].
@@ -137,7 +133,7 @@ public sealed partial class InstanceSessionPoe2
         var contacts = PlayerContacts(effect, skillId, seconds, clock.ByHand);
         double start = Math.Max(now, _attackFreeAt);
         double weapon = attack.Range / UnitsPerCell;
-        double far = (attack.Range + (combat?.AddedReach ?? 0)) / UnitsPerCell + (hits.Count > 1 ? RollCells : 0);
+        double far = (attack.Range + (combat?.AddedReach ?? 0)) / UnitsPerCell;
         for (int k = 0; k < hits.Count; k++)
         {
             double scale = (10_000 + hits[k].Multiplier) / 10_000.0, reach = k == 0 ? weapon : far;

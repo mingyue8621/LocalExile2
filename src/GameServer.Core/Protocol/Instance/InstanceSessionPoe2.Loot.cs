@@ -132,6 +132,32 @@ public sealed partial class InstanceSessionPoe2
             foreach (var m in SetQuestFlags([quest.Held])) yield return m;
     }
 
+    /// <summary>How near (cells) a gold pile comes to the character before it is taken without a click: the local
+    /// pickup radius is 15 cells.</summary>
+    public const int GoldPickupRadius = 15;
+
+    // PoE2 takes gold by itself once the player walks near it (no click, no 0x1a5): every pile within GoldPickupRadius
+    // cells of the character leaves the ground (S→C 0x2fa), adds its stack to the character's gold and sends 0x2db, and
+    // the progress is saved. Only gold: every other ground item still needs its click. Called after PickupTick and before
+    // the monsters' tick, so a pile dropped this frame is taken on the next one (the removal after its create).
+    private IEnumerable<byte[]> AutoPickupGold(double now)
+    {
+        if (_playerLife <= 0 || _groundItems.Count == 0) yield break;
+        var at = Walk.Cell(now);
+        long reach = (long)GoldPickupRadius * GoldPickupRadius;
+        foreach (var (id, ground) in _groundItems.OrderBy(g => g.Key).ToList())
+        {
+            if (_itemTypesByHash.GetValueOrDefault(ground.Item.TypeHash)?.Id != Poe2Items.GoldCoin) continue;
+            long dx = ground.GridX - at.X, dy = ground.GridY - at.Y;
+            if (dx * dx + dy * dy > reach) continue;
+            _groundItems.Remove(id);
+            _gold = (uint)Math.Min(uint.MaxValue, (ulong)_gold + ground.Item.StackSize);
+            yield return InstanceProtocolPoe2.RemoveObject(id);
+            yield return GoldMessage();
+            ProgressChanged();
+        }
+    }
+
     /// <summary>The unique items monster drops can give (wave 71; null: none). The unique tables set it.</summary>
     public Poe2UniquePool? Uniques { get; set; }
 

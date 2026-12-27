@@ -46,12 +46,13 @@ public class AreaAttackPoe2Tests
     [Fact]
     public void Rolling_slam_at_the_ground_slams_twice_and_carries_the_player()
     {
-        var session = InWorld((203, 200), (208, 200), (200, 210));
+        var session = InWorld((203, 200), (205, 200), (200, 210));
 
         Assert.Equal(["01C8"], Ids(session.Handle(UseAt(SlamId, 8, 0), 0)));
 
-        // 1606 ms in all: the first slam at a third, around (201, 200) with 3.3 cells; the second at two thirds,
-        // around (206, 200) with 3.7 cells.
+        // 1606 ms in all: the first slam at a third, around (201, 200) with 3.8 cells; the second at two thirds,
+        // around (203, 200) (reach 13 + the 20 action distance, 2.6 cells) with 3.8 cells; the roll carries the
+        // player 20 units (1.84 cells), not a guessed extra.
         Assert.DoesNotContain("01CF", Ids(session.Tick(0.5)));
         Assert.Contains("01CF", Ids(session.Tick(0.6)));
         Assert.InRange(session.MonsterLife(0), 94, 98);                  // 75 %: 2–6
@@ -60,7 +61,7 @@ public class AreaAttackPoe2Tests
         Assert.InRange(session.MonsterLife(0), 82, 95);                  // and 150 %: 3–12
         Assert.InRange(session.MonsterLife(1), 88, 97);
         Assert.Equal(100, session.MonsterLife(2));
-        Assert.Equal((205, 200), session.Walk.Cell(1.1));               // rolled towards the aim
+        Assert.Equal((202, 200), session.Walk.Cell(1.1));               // rolled towards the aim
     }
 
     [Theory]
@@ -94,9 +95,9 @@ public class AreaAttackPoe2Tests
         session.Handle(UseAt(SlamId, 8, 0), 0);
         session.Handle(Convert.FromHexString("01AC00"), .05);
         session.DueTick(1.1);
-        Assert.Equal((205, 200), session.Walk.Cell(1.1));
+        Assert.Equal((202, 200), session.Walk.Cell(1.1));
         Assert.True(session.PlayerDueAt(1.1) > 1.1);
-        var stop = InstanceMovementPoe2.DirectionMoveEcho(session.PlayerId, 0, 0, 205, 200);
+        var stop = InstanceMovementPoe2.DirectionMoveEcho(session.PlayerId, 0, 0, 202, 200);
         Assert.Single(session.DueTick(1.7), m => m.SequenceEqual(stop));
         Assert.Null(session.PlayerDueAt(1.7));
         Assert.DoesNotContain(session.Tick(1.8), m => m.SequenceEqual(stop));
@@ -110,7 +111,7 @@ public class AreaAttackPoe2Tests
         session.Handle(Convert.FromHexString("01AC00"), .05);
         session.Handle(Convert.FromHexString("0063000000000000"), .1);
         session.Tick(1.1);
-        Assert.Equal((205, 200), session.Walk.Cell(1.1));
+        Assert.Equal((202, 200), session.Walk.Cell(1.1));
     }
 
     [Fact]
@@ -121,9 +122,9 @@ public class AreaAttackPoe2Tests
         session.Handle(Convert.FromHexString("01AC00"), .05);
         session.Tick(1.1);
         session.Handle(UseAt(InstanceSessionPoe2.ClickMoveSkill, 0, 60), 1.2);
-        Assert.DoesNotContain(session.Tick(1.7), m => m.SequenceEqual(InstanceMovementPoe2.DirectionMoveEcho(session.PlayerId, 0, 0, 205, 200)));
+        Assert.DoesNotContain(session.Tick(1.7), m => m.SequenceEqual(InstanceMovementPoe2.DirectionMoveEcho(session.PlayerId, 0, 0, 202, 200)));
         session.Tick(8);
-        Assert.Equal((205, 260), session.Walk.Cell(8));
+        Assert.Equal((202, 260), session.Walk.Cell(8));
     }
 
     [Fact]

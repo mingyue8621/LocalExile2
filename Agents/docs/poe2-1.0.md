@@ -368,6 +368,15 @@ tests for 3. Crafting and save restoration use this code (wire byte 6 empty, 7 o
 The saved array still contains only item hashes. An earlier Rusted Cuirass trial showed no
 ring with either 3 or 4, so verify the actual click as well as the bytes on a returning character.
 
+## Weapon actions and gold pickup
+
+Verify weapon stance changes with a quarterstaff and a bow. Rolling Slam uses weapon
+reach and the skill's added action distance without an extra three-cell displacement.
+For two hits with three animation contacts, check the first and last contacts.
+
+Gold within 15 cells is collected on tick. Check that a pile at 16 cells remains
+on the ground and moving one cell closer credits it once. Other items still require pickup.
+
 ## Mouse movement
 
 Generate item-types.json and player-clips.json from the same build. Use the

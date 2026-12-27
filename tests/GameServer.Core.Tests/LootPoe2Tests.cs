@@ -47,31 +47,86 @@ public class LootPoe2Tests
         Assert.Null(Poe2Drops.RollGold(new Dictionary<string, Poe2Items.ItemType>(), 2, 0, new Random(1)));
     }
 
+    // A session with `stack` gold in the main inventory, picked up to the cursor and dropped on the ground at the player's
+    // cell (200, 200) with C->S 0x2b (which only answers once, no tick has run: the pile lies there, not yet taken).
+    static (InstanceSessionPoe2 Session, uint Id, WorldItemObjectPoe2 Pile, List<(uint Experience, uint Gold)> Progress) DroppedGold(int stack = 12)
+    {
+        var progress = new List<(uint Experience, uint Gold)>();
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Skills: WarriorSkills),
+            gold: 5, onProgress: (e, g) => progress.Add((e, g)),
+            itemTypes: new Dictionary<string, Poe2Items.ItemType> { [Wisdom.Id] = Wisdom, [GoldCoin.Id] = GoldCoin },
+            items: [new SavedItem(1, 0, 0, GoldCoin.Hash, stack)]);
+        session.Handle(AreaGenerated, 0);
+        uint held = session.MainInventory.Single().Id;
+        session.Handle(Convert.FromHexString("002A0000000001" + held.ToString("X8") + "000000"), 0);
+        session.Handle(Convert.FromHexString("002B00"), 0);
+        var (id, pile) = session.GroundItems.Single();
+        return (session, id, pile, progress);
+    }
+
+    // A gold pile clicked (C->S 0x1a5 on the WorldItem) leaves the ground for the character's gold, not the inventory.
     [Fact]
     public void A_gold_pile_taken_goes_to_the_characters_gold_not_the_inventory()
     {
-        var progress = new List<(uint Experience, uint Gold)>();
-        InstanceSessionPoe2? session = null; uint id = 0; WorldItemObjectPoe2? pile = null;
-        for (int seed = 0; seed < 40 && pile is null; seed++)
-        {
-            session = InWorldWithGold(seed, progress);
-            session.Handle(PunchZombie, 0);
-            session.Handle(InstanceCombatPoe2Tests.Release, 0);   // the client lets go at once
-            session.Tick(1);
-            foreach (var (i, g) in session.GroundItems)
-                if (g.Item.TypeHash == GoldCoin.Hash) (id, pile) = (i, g);
-        }
-        Assert.NotNull(pile);
+        var (session, id, pile, progress) = DroppedGold();
         progress.Clear();
 
-        session!.Handle(Pick(id), 2);
-        var taken = session.Tick(3);
+        session.Handle(Pick(id), 0);   // at the character's feet: within PickupReach, taken on the next tick
+        var taken = session.Tick(1);
 
-        Assert.Equal([InstanceProtocolPoe2.RemoveObject(id), InstancePassivesPoe2.Gold(5u + pile!.Item.StackSize)], taken);
+        Assert.Equal([InstanceProtocolPoe2.RemoveObject(id), InstancePassivesPoe2.Gold(5u + pile.Item.StackSize)], taken);
         Assert.Equal(5u + pile.Item.StackSize, session.Gold);
         Assert.DoesNotContain(id, session.GroundItems.Keys);
         Assert.Empty(session.MainInventory);
+        Assert.Null(session.Held);
         Assert.Equal([(session.Experience, session.Gold)], progress);
+    }
+
+    // 16 cells away a gold pile waits; once the character comes within 15 cells the next tick takes it with no click
+    // (the game's own gold auto-loot reaches 15 cells) and the progress is saved.
+    [Fact]
+    public void A_gold_pile_sixteen_cells_away_waits_until_the_character_comes_within_fifteen()
+    {
+        var (session, id, pile, progress) = DroppedGold();
+        progress.Clear();
+        Assert.Equal(200, pile.GridX);
+
+        session.Handle(Move(0, 0, 216, 200), 0.1);   // 16 cells from the pile
+        Assert.Empty(session.Tick(1));
+        Assert.Equal(5u, session.Gold);
+        Assert.Contains(id, session.GroundItems.Keys);
+
+        session.Handle(Move(0, 0, 215, 200), 2);     // 15 cells: taken on the next tick
+        var taken = session.Tick(2.01);
+
+        Assert.Equal([InstanceProtocolPoe2.RemoveObject(id), InstancePassivesPoe2.Gold(5u + pile.Item.StackSize)], taken);
+        Assert.Equal(5u + pile.Item.StackSize, session.Gold);
+        Assert.DoesNotContain(id, session.GroundItems.Keys);
+        Assert.Equal([(session.Experience, session.Gold)], progress);
+    }
+
+    // PoE2 takes gold by itself when it drops within reach of the character (15 cells): no click, no 0x1a5. The kill's
+    // tick carries the pile's removal and the new gold total; the gold goes to the character, not the inventory.
+    [Fact]
+    public void A_gold_pile_dropped_by_the_feet_is_taken_by_itself_without_a_click()
+    {
+        bool found = false;
+        for (int seed = 0; seed < 40 && !found; seed++)
+        {
+            var progress = new List<(uint Experience, uint Gold)>();
+            var session = InWorldWithGold(seed, progress);
+            session.Handle(PunchZombie, 0);
+            session.Handle(InstanceCombatPoe2Tests.Release, 0);   // the client lets go at once
+            var kill = session.Tick(1);
+
+            if (session.Gold == 5u) continue;   // this seed dropped no gold (the scroll only, or nothing)
+            found = true;
+            Assert.DoesNotContain(session.GroundItems.Values, g => g.Item.TypeHash == GoldCoin.Hash);
+            Assert.DoesNotContain(session.MainInventory, e => e.Item.TypeHash == GoldCoin.Hash);
+            Assert.Contains(kill, m => m.SequenceEqual(InstancePassivesPoe2.Gold(session.Gold)));
+            Assert.Equal([(session.Experience, session.Gold)], progress);
+        }
+        Assert.True(found);
     }
 
     static readonly Poe2Items.ItemType Club = new("Metadata/Items/Weapons/OneHandWeapons/OneHandMaces/FourOneHandMace1", 2040, "Wooden Club",

@@ -87,4 +87,21 @@ public class PlayerCastTimePoe2Tests
         Assert.Equal("s|01", at1000!.Clip);
         Assert.Equal(0.425, at1000.Contacts[0], 4);
     }
+
+    [Fact]
+    public void Hits_take_the_first_and_last_contacts_when_the_clip_has_more_contacts_than_hits()
+    {
+        // Rolling Slam: two hits against the rolling_slam clips' three contact events (355, 411, 921 ms of 1250 ms).
+        double[] slam = [0.355, 0.411, 0.921];
+
+        Assert.Equal(0.355, InstanceSessionPoe2.HitContact(slam, 0, 2)!.Value, 6);
+        Assert.Equal(0.921, InstanceSessionPoe2.HitContact(slam, 1, 2)!.Value, 6);
+        // One hit takes the first contact; a contact per hit is taken as is.
+        Assert.Equal(0.355, InstanceSessionPoe2.HitContact(slam, 0, 1)!.Value, 6);
+        Assert.Equal(0.411, InstanceSessionPoe2.HitContact(slam, 1, 3)!.Value, 6);
+        // Fewer contacts than hits (or none): the caller keeps the even shares of the action time.
+        Assert.Null(InstanceSessionPoe2.HitContact([0.355, 0.921], 0, 3));
+        Assert.Null(InstanceSessionPoe2.HitContact([], 0, 1));
+        Assert.Null(InstanceSessionPoe2.HitContact(null, 0, 1));
+    }
 }

@@ -49,6 +49,13 @@ public class EquipmentPoe2Tests
 
     static readonly Poe2Classes.Row Warrior = Poe2Classes.Of(CharacterClass.Warrior);
 
+    // The ItemStances table the client's player ACTs use (the same rows as data/poe2/player-clips.json).
+    static readonly Poe2PlayerClips Clips = Poe2PlayerClips.Parse("""
+        {"stances":[["Claw",false,null],["Dagger",false,null],["Wand",false,null],["OneHandSword",false,null],
+         ["Bow",false,null],["Staff",false,null],["TwoHandSword",false,3],["TwoHandMace",false,3],
+         ["Quiver",false,null],["Shield",false,null]]}
+        """);
+
     // A warrior as the Gateway builds one: the club's skills, stats and look, and the club as the starting weapon.
     static InstanceSessionPoe2 InWorld(IEnumerable<SavedItem>? items = null, List<IReadOnlyList<SavedItem>>? saved = null,
         IEnumerable<int>? skillSlots = null)
@@ -58,7 +65,7 @@ public class EquipmentPoe2Tests
             Stats: [.. sheet.Stats, .. Poe2StartingSkills.MainHandStats(Warrior, WoodenClub)],
             Skills: Poe2StartingSkills.For(Warrior, WoodenClub), Visible: [Poe2Items.Visible(WoodenClub)]);
         var session = new InstanceSessionPoe2(player, itemTypes: Types, weapon: WoodenClub, items: items,
-            onItems: saved is null ? null : saved.Add, skillSlots: skillSlots) { SendEquipmentLook = true };
+            onItems: saved is null ? null : saved.Add, skillSlots: skillSlots) { SendEquipmentLook = true, PlayerClips = Clips };
         session.Handle(AreaGenerated, 0);
         return session;
     }
@@ -367,6 +374,44 @@ public class EquipmentPoe2Tests
         Assert.Equal(20, session.PlayerEnergyShield);
         Assert.Equal(20, StatsOf(reply.Single(m => Convert.ToHexString(m, 0, 2) == "01D3" && m[13] == 0))[Poe2CharacterStats.MaximumEnergyShield]);
         Assert.Equal(InstanceCombatPoe2.LifeUpdate(session.PlayerId, 20, InstanceCombatPoe2.EnergyShieldPool), reply[^1]);
+    }
+
+    // A quarterstaff (Warstaff: ItemClasses row 58, ItemStances row 5 "Staff") enters with its stance named on the
+    // active hand record, like the maces and the two-handed sword. The explicit stance used to be turned on only by
+    // a sword or a mace, so a login holding only a quarterstaff sent no name and the client kept the default pose.
+    [Fact]
+    public void A_quarterstaff_enters_with_its_staff_stance_named()
+    {
+        var player = new PlayerObjectPoe2(200, 200, 100, ClassRow: Warrior.Index, Skills: Poe2StartingSkills.For(Warrior, Quarterstaff));
+        var session = new InstanceSessionPoe2(player, itemTypes: Types, weapon: WoodenClub, items: [Saved(Weapon1, Quarterstaff)])
+        {
+            PlayerClips = Clips,
+        };
+
+        var enter = session.Handle(AreaGenerated, 0);
+        var records = enter.Single(m => m[0] == 0x03 && m[1] == 0x24);
+
+        var record = new LoginReader(records.AsSpan(13));
+        Assert.Equal(1, record.U8());
+        Assert.Equal(59, record.U8());                       // ItemClasses row 58 + 1
+        Assert.Equal(InstanceSkillsPoe2.NoWeaponType, record.U8());
+        Assert.Equal("Staff", record.WStr());
+    }
+
+    // A bow carried in the second set and made active gets its own stance name on the switch.
+    [Fact]
+    public void A_bow_swapped_into_the_hand_gets_its_bow_stance()
+    {
+        var session = InWorld(items: [Saved(Weapon1, WoodenClub), Saved(Poe2Equipment.Weapon2Row + 1, Bow)]);   // row + 1: the inventories id
+
+        var reply = session.Handle(Convert.FromHexString("00FE0001"), 0);
+
+        var records = reply.Single(m => m[0] == 0x03 && m[1] == 0x24);
+        var record = new LoginReader(records.AsSpan(13));
+        Assert.Equal(1, record.U8());
+        Assert.Equal(14, record.U8());                       // Bow: ItemClasses row 13 + 1
+        Assert.Equal(InstanceSkillsPoe2.NoWeaponType, record.U8());
+        Assert.Equal("Bow", record.WStr());
     }
 
     // C→S 0x35, the gamepad's equip (live 2026-12-24 on 1.0.1: wire 0x3a).
