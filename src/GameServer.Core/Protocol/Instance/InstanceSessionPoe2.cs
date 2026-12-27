@@ -155,12 +155,16 @@ public sealed partial class InstanceSessionPoe2
         _onProgress = onProgress;
         (_player, _objectType, PlayerId, _exits, _monsters) = (player, objectType, playerId, exits ?? [], monsters ?? []);
         InitQuests(serverObjects, questFlags, waypoints, quests, area, onQuestFlags, onWaypoints);
+        // The cemetery gate remains open after a fresh instance spawns Lachlann again.
+        if (_questFlags.Contains("BitterGuyDestroyed") && _exits.Any(e => e.GuardedBy == Act1BossScripts.Lachlann))
+            _exits = [.. _exits.Select(e => e.GuardedBy == Act1BossScripts.Lachlann ? e with { GuardedBy = null } : e)];
         InitCheckpoints(checkpoints, onCheckpoints);
         InitPassives(passives, questPassivePoints, passiveNodes, onPassives, gold);
         _heldBlockers = heldBlockers ?? [];
         _playerWalkable = WithQuestBlockers(WithCheckpointFootprints(walkable));
         Walk = new DirectionWalk(player.GridX, player.GridY, walkSpeed, _playerWalkable);
-        _walkSpeed = _ownWalkSpeed = walkSpeed;
+        _walkSpeed = _loginWalkSpeed = walkSpeed;
+        _loginMovement = OwnMovementPermyriad;
         _walkable = walkable;
         _monsterLife = [.. _monsters.Select(m => (int)m.Object.Life)];
         _random = random ?? Random.Shared;
@@ -174,6 +178,7 @@ public sealed partial class InstanceSessionPoe2
         // misread the skill record (login crash at 0x142b4b370). InitGems sets it again with the on-save callback.
         _gemTable = gemTable ?? Poe2Gems.Empty;
         InitItems(items, onItems, weaponSet, onWeaponSet);
+        if (OwnMovementPermyriad != _loginMovement) RefreshWalkSpeed(0);
         InitStashTabs(stashTabs, onStashTabs, stashLayouts);
         InitStash(stash, onStashMove);
         InitStashFolders(stashFolders, onStashFolders);
@@ -186,7 +191,8 @@ public sealed partial class InstanceSessionPoe2
 
     // The player's walk speed now (without a sprint; a slow makes it less, InstanceSessionPoe2.Hinder.cs), and its own.
     private double _walkSpeed;
-    private readonly double _ownWalkSpeed;
+    private readonly double _loginWalkSpeed;
+    private readonly int _loginMovement;
 
     // The area's walk map (monsters route round its walls), or null.
     private readonly Func<int, int, bool>? _walkable;
@@ -478,6 +484,8 @@ public sealed partial class InstanceSessionPoe2
         // The tab settings: a premium tab's (or a folder's) name, a premium tab's colour (wave 57).
         if (InWorld && InstanceStashTabsPoe2.ReadRenameTab(message) is { } rename) return RenameStashTab(rename.Kind, rename.Tab, rename.Name);
         if (InWorld && InstanceStashTabsPoe2.ReadColourTab(message) is { } colour) return ColourStashTab(colour.Kind, colour.Tab, colour.Colour);
+        if (InWorld && InstanceStashTabsPoe2.ReadAffinities(message) is { } affinities)
+            return SetStashAffinities(affinities.Tab, affinities.Enable, affinities.Disable);
         if (InWorld && InstanceEquipmentPoe2.ReadSwapWeaponSet(message) is byte weaponSet) return SwapWeaponSet(weaponSet);
         // 0x70 names the inventory: a right-click in the main inventory uses the item there (a quest item, wave 50).
         // A right-click on a skill slot's gem (0x70 naming the skill slots) takes the gem off to the cursor as the
@@ -505,6 +513,16 @@ public sealed partial class InstanceSessionPoe2
         // The wave 64 skills (minions beyond Unearth, curses, marks, offerings, persistent skills, warcries:
         // InstanceSessionPoe2.MinionSkills.cs, .Curses.cs, .Buffs.cs); any other use is noted there (its elements).
         if (InWorld && !_noteDone && HandleSkillKinds(message, now) is { } skillKind) return skillKind;
+        if (InWorld && _bell is { } bell && InstanceSkillsPoe2.ReadUseSkill(message, out _) is { } tap
+            && tap.TargetId == bell.Id && _player.Skills?.FirstOrDefault(s => s.Id == tap.SkillId) is { } tapping
+            && AttackPoe2.Of(tapping) is { } swing)
+        {
+            if (AttackRefused(tap.SkillId) || !SpendMana(tap.SkillId, out var paid)) return [];
+            var from = Walk.Cell(now);
+            var bellAim = (bell.Cell.X - from.X, bell.Cell.Y - from.Y);
+            _held = new(tap.SkillId, tap.Flags, bell.Id, bellAim);
+            return [UseAtGround(tap.SkillId, tap.Flags, swing, bellAim, now), .. paid];
+        }
         // A skill with a behaviour answers its own use (the skill engine, InstanceSessionPoe2.SkillEngine.cs); the aim is
         // made relative to the player (a use on an object sends the object's absolute cell).
         if (InWorld && InstanceSkillsPoe2.ReadUseSkill(message, out _) is { } engineUse && BehaviourOf(engineUse.SkillId) is not null)
@@ -576,6 +594,9 @@ public sealed partial class InstanceSessionPoe2
 
     private HeldUse? _held;
 
+    private ushort AttackFlags(uint skillId, ushort flags) =>
+        GemOf(skillId)?.Gem.Is("AttackInPlace") == true ? (ushort)(flags | InstanceSkillsPoe2.InPlaceFlag) : flags;
+
     // A use on an object (a monster, or anything else the client clicked with an attack): the echo, and the attack's
     // approach and hit on a live monster.
     private byte[] UseOnObject(GrantedSkillPoe2 skill, ushort flags, uint target, (int X, int Y) cell, double now)
@@ -585,7 +606,9 @@ public sealed partial class InstanceSessionPoe2
         CancelAttack(now);
         var (x, y) = Walk.Cell(now);
         // A gem's attack lands as its data says (InstanceSessionPoe2.Attacks.cs); any other attack hits the monster once.
-        if (MonsterIndex(target) is int monster && AttackPoe2.Of(skill) is { } attack && !BeginSkillAttack(skill.Id, attack, monster, (0, 0), now))
+        flags = AttackFlags(skill.Id, flags);
+        if (MonsterIndex(target) is int monster && AttackPoe2.Of(skill) is { } attack &&
+            !BeginSkillAttack(skill.Id, attack, monster, (0, 0), now, (flags & InstanceSkillsPoe2.InPlaceFlag) != 0))
             BeginAttack(monster, attack, now, skill.Id);
         return InstanceSkillsPoe2.ActionStarted(PlayerId, x, y, cell.X, cell.Y, InstanceGemsPoe2.ClientSkillId(skill.Id), flags, target);
     }
@@ -619,6 +642,12 @@ public sealed partial class InstanceSessionPoe2
         foreach (var m in paid) yield return m;
         if (held.Target is uint target)
         {
+            if (_bell is { } bell && target == bell.Id)
+            {
+                var here = Walk.Cell(now);
+                yield return UseAtGround(held.SkillId, held.Flags, attack, (bell.Cell.X - here.X, bell.Cell.Y - here.Y), now);
+                yield break;
+            }
             if (MonsterIndex(target) is not int monster)
             {
                 // Dead: the client still holds the button (a held Chaos Bolt in a pack stopped there, live 2026-11-29), so
@@ -646,7 +675,7 @@ public sealed partial class InstanceSessionPoe2
     private byte[] UseAtGround(uint skillId, ushort flags, AttackPoe2 attack, (int X, int Y) aim, double now)
     {
         CancelAttack(now);
-        flags = GroundFlags(flags);
+        flags = AttackFlags(skillId, GroundFlags(flags));
         bool inPlace = (flags & InstanceSkillsPoe2.InPlaceFlag) != 0;
         var (x, y) = Walk.Cell(now);
         // A gem's attack lands as its data says (InstanceSessionPoe2.Attacks.cs).
@@ -888,7 +917,12 @@ public sealed partial class InstanceSessionPoe2
             if (PlayerAttackRoll(a.Monster, a.SkillId, from, now, damage) is not { } landed) yield break;
             damage = WholeHit(MitigateAttack(a.Monster, a.SkillId, landed, a.Attack.Split(landed.Damage), now).Total);
         }
-        if (!a.Attack.Projectile && damage > 0) UpdateCombo(a.SkillId, consume: false);
+        if (!a.Attack.Projectile && damage > 0)
+        {
+            UpdateCombo(a.SkillId, consume: false);
+            if (_bell is not null)
+                foreach (var msg in StrikeBell(to, 0, now)) yield return msg;
+        }
         ushort shotFlags = a.Attack.Ranged ? InstanceSkillsPoe2.MeleeHitFlags : InstanceSkillsPoe2.SpellChaosHitFlags;
         yield return TrackHit(a.Attack.Projectile
             ? ProjectileHitAction
@@ -1092,7 +1126,7 @@ public sealed partial class InstanceSessionPoe2
             // walks off the landing, including an interaction just outside the six-cell trigger.
             bool stair = _exits[i].InAreaTarget is not null;
             if (distance > (stair ? ExitReach : ExitRearm)) _exitsOpen[i] = true;
-            if (distance > ExitReach || _exits[i].Lift is not null) continue;
+            if (distance > ExitReach || _exits[i].Lift is not null || ExitGuarded(_exits[i])) continue;
             if (!_exitsOpen[i] && (stair || !_stoodHere || !WalksOut(_exitTriggers[i]))) continue;
             if (nearest < 0) nearest = i;
         }
@@ -1111,9 +1145,9 @@ public sealed partial class InstanceSessionPoe2
     }
 
     /// <summary>The local player (0x24), the player object (0x2f7), its inventories (0xdf), the starting weapon in
-    /// them and the socketed gems (0xde), enter area (0x23) and the
+    /// them and the socketed gems (0xde), saved allocations (0x3a), enter area (0x23) and the
     /// frame length (0x2f5), in the order the client accepted live, and the skills the skill bar offers (0x66); then the
-    /// passive tree (0x3a) and gold (0x2db), the area's exits, its monsters after their types (0x21), its NPCs and other
+    /// empty tree if unallocated and gold (0x2db), the area's exits, its monsters after their types (0x21), its NPCs and other
     /// server objects, and the character's quest flags (0x2f9) and waypoints (0x5a).</summary>
     public IReadOnlyList<byte[]> EnterWorld() =>
     [
@@ -1127,16 +1161,17 @@ public sealed partial class InstanceSessionPoe2
         .. FlaskMessages(),
         .. GemMessages(),
         .. StashMessages(),
+        // Restore choices with their nodes before area entry can inspect the player's tree.
+        .. (_passives.Count > 0 ? new[] { PassivesMessage() } : Array.Empty<byte[]>()),
         InstanceProtocolPoe2.EnterArea(StashTabs(), TradeStashTabs(), PlayerId),
         InstanceProtocolPoe2.FrameLength(FrameMs),
         .. SkillBarMessages(),
         // With a weapon in hand, the Actor's weapon records again (0x324): the client resets them after the creation
         // blob, which greys the weapon's own attack (wave 28). The off hand's too (wave 39).
         .. EnterWeaponRecords(),
-        PassivesMessage(),
+        .. (_passives.Count == 0 ? new[] { PassivesMessage() } : Array.Empty<byte[]>()),
         GoldMessage(),
-        .. _exits.Select((exit, i) => InstanceProtocolPoe2.CreateObject(ExitId(i),
-            InstanceEntities.ObjectTypeHash(exit.TypePath), exit.Blob())),
+        .. _exits.Select((exit, i) => (exit, i)).Where(p => !ExitGuarded(p.exit)).Select(p => CreateExit(p.i)),
         .. MonsterMessages(),
         // A summoned ally (AppearFlag) only once the character has summoned it; its id stays reserved.
         .. _objects.Select((o, i) => (o, i)).Where(p => p.o.Present(_questFlags)).Select(p => InstanceProtocolPoe2.CreateObject(
@@ -1177,6 +1212,12 @@ public sealed partial class InstanceSessionPoe2
     /// <summary>The entity id of the area's i-th exit.</summary>
     public uint ExitId(int i) => PlayerId + 1 + (uint)i;
 
+    private bool ExitGuarded(AreaTransitionObjectPoe2 exit) => exit.GuardedBy is { } id &&
+        _bosses.Any(p => !p.Value.Dead && _monsters[p.Key].VarietyId == id);
+
+    private byte[] CreateExit(int i) => InstanceProtocolPoe2.CreateObject(ExitId(i),
+        InstanceEntities.ObjectTypeHash(_exits[i].TypePath), _exits[i].Blob());
+
     /// <summary>The entity id of the area's i-th monster, after the exits.</summary>
     public uint MonsterId(int i) => ExitId(_exits.Count) + (uint)i;
 
@@ -1191,7 +1232,7 @@ public sealed partial class InstanceSessionPoe2
         FixedLengths.ContainsKey(id) || id == InstanceMovementPoe2.DirectionMoveId || id == InstanceSkillsPoe2.UseSkillId
         || id == InstanceNpcsPoe2.BuyId || id == InstanceNpcsPoe2.RewardPickId || id == InstanceStashPoe2.QuickDepositAffinityId
         || id == InstanceShopPoe2.PurchaseId || id == InstanceShopPoe2.ChatId || id == InstanceStashTabsPoe2.RenameTabId
-        || InstanceGuildPoe2.IsFramed(id) || Poe2ClientMessages.CanFrame(id);
+        || id == InstanceStashTabsPoe2.SetAffinitiesId || InstanceGuildPoe2.IsFramed(id) || Poe2ClientMessages.CanFrame(id);
 
     /// <summary>
     /// Splits decrypted client bytes into messages: the fixed-length ids above and 0x63. Stops at the first other id
@@ -1225,6 +1266,7 @@ public sealed partial class InstanceSessionPoe2
             else if (id == InstanceShopPoe2.ChatId) length = InstanceShopPoe2.ChatLength(tail) ?? 0;
             else if (InstanceGuildPoe2.IsFramed(id)) length = InstanceGuildPoe2.Length(tail) ?? 0;   // wave 60
             else if (id == InstanceStashTabsPoe2.RenameTabId) length = InstanceStashTabsPoe2.RenameTabLength(tail) ?? 0;
+            else if (id == InstanceStashTabsPoe2.SetAffinitiesId) length = InstanceStashTabsPoe2.AffinitiesLength(tail) ?? 0;
             else if (id == InstanceAsyncTradePoe2.SetPriceId) length = InstanceAsyncTradePoe2.SetPriceLength(tail) ?? 0;   // wave 109
             else if (id == InstanceAsyncTradePoe2.PriceAndMoveId) length = InstanceAsyncTradePoe2.PriceAndMoveLength(tail) ?? 0;
             // The messages wave 87 decoded (Poe2ClientMessages): framed so the split goes on past them.

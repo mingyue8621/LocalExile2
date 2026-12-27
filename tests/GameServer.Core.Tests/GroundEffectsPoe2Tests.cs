@@ -110,19 +110,44 @@ public class GroundEffectsPoe2Tests
     }
 
     [Fact]
-    public void The_objects_blob_is_its_five_components()
+    public void Visible_ground_writes_empty_stats_after_buffs_before_tasks_on_1_0()
     {
         var o = new GroundEffectObjectPoe2(10, 20, 174, 13.8, 10f, "a.ao", Team: 1);
         Assert.Equal(Convert.FromHexString(
             "0200" +                                          // flags (wake zone), no base data
             "0A000000" + "14000000" + "00000000" + "0100" + "000000" +   // Positioned
             "01" + "04000000" + "61002E0061006F00" +          // Animated: the .ao
-            "AE00" + "41" + "00002041" + "0E" + "00" + "00000000" +      // GroundEffect: row 174, flags, 10 s, radius 14, animation 0 at 0
+            "AE00" + (Protocol.Poe2Build.Is100 ? "0101" + "00002041" + "0000803F" : "41" + "00002041") +
+            "0E" + "00" + "00000000" +                        // radius 14, animation 0 at 0
             "0000" +                                          // Buffs
+            (Protocol.Poe2Build.Is100 ? "00000000000000" : "") + // Stats
             "00"), o.Blob());                                 // tasks
-        Assert.Equal(["Positioned", "BaseEvents", "Animated", "GroundEffect", "Buffs"], GroundEffectObjectPoe2.Components);
+        string[] expected = ["Positioned", "BaseEvents", "Animated", "GroundEffect", "Buffs"];
+        if (Protocol.Poe2Build.Is100) expected = [.. expected, "Stats"];
+        Assert.Equal(expected, GroundEffectObjectPoe2.Components);
         Assert.Equal(255, new GroundEffectObjectPoe2(0, 0, 1, 900, 1).RadiusByte);
         Assert.Equal(1, new GroundEffectObjectPoe2(0, 0, 1, 0.2, 1).RadiusByte);
+    }
+
+    [Fact]
+    public void Ghostflame_sends_visible_fire_with_a_complete_100_ground_header_and_damage()
+    {
+        if (!Protocol.Poe2Build.Is100) return;
+        var s = Player(objects: true);
+        var skill = new Poe2Bosses.Skill(3126, "CGEWifeGhostflameBurning", "monster_cast_ground_effect_location",
+            1000, [], Stats: new Dictionary<string, int>
+            {
+                ["ground_fire_art_variation"] = 1016, ["base_skill_effect_duration"] = 10000,
+                ["active_skill_area_of_effect_radius_+%_final"] = -40,
+            });
+        var spec = InstanceSessionPoe2.BossGroundSpec(skill, (200, 200), (80, 80), "boss:2:" + skill.Id)!;
+        var create = Assert.Single(s.LayGround(spec, 0));
+        Assert.True(Is(create, 0x2f7));
+        // Read backwards past tasks, empty Stats, Buffs and Animated's five-byte suffix.
+        Assert.Equal(Convert.FromHexString("0101000020410000803F"), create[^26..^16]);
+        Assert.Equal((byte)Math.Round(spec.RadiusCells), create[^16]);
+        Run(s, 0.05, 1);
+        Assert.True(s.PlayerLife < 100);
     }
 
     [Fact]

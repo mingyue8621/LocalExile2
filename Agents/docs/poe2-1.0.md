@@ -299,7 +299,26 @@ catalogue there alongside the matching staged data before starting the server. K
 intact when trying the one-item version in a separate setup. Run `python -B scripts/re/poe2/test_echo_catalog.py`
 to check the lookup and overwrite guards with synthetic tables.
 
+## Attack timing and skill effects
+
+Ground and monster attacks with AttackInPlace use the same stationary start
+flag for the client and the server. Per-part stats carry approach distance,
+combo selectors, animation overrides and effect delays. A numbered combo
+selector also works on the last swing when there is no final selector.
+
+Glacial Cascade launches on clip contact. Its spike count, spacing, radius
+growth and final rectangle use the gem sets. The last hit uses the secondary
+multiplier and consumes freeze on a successful hit. The interval between
+spikes is an estimate spread over the remaining recovery. Offline tests
+check hit order and footprint, not rendered frames.
+
 ## Compare quest and skill data with the client
+
+For Sorrow Among Stones, the cemetery's named mausoleum and tomb rooms
+lead to G1_8 and G1_9. Each entrance remains available for retreat. The
+boss room return is created when its guard dies, or at entry if the guard
+is absent. The cemetery uses BitterGuyPath_End for Lachlann when the
+layout has no mapboss point. The two key pieces still require pickup.
 
 Run the normal private stage with `--later-acts --client-tables` for a full data comparison.
 The first option adds monster varieties, packs and NPCs with their dialogue variants.
@@ -324,6 +343,23 @@ includes NPC component layouts without live verification. Leave proximity kill c
 off. With the local default seed, G4_8b uses 2 and G6_6_2 uses 3 to avoid overlap
 failures. G5_15 still fails terrain fill on the tested client data.
 
+## Shop data and stash affinities
+
+Use `install_data.py --shop` with a populated local PoE2 ShopData cache to stage
+`mtx.json`, `mtx-looks.json`, `mtx-bundles.json` and `mystery-boxes.json`. Check the generator logs for
+parts missing from the client tables. Unresolved bundles must not grant partial contents.
+Restart Auth and Gateway after installing the staged files. Keep all four files private.
+On 1.0 and 1.0.1 the looks table enables model updates and character previews by default.
+Use `Game_POE2_MTX_DRAW=0` to disable drawing. Check the gateway's cosmetics log for
+skin references on entry and after changing a skin. An equipped armour skin needs a base item.
+
+Test an affinity by selecting Gems on a purchased Gem tab, renaming it, and reconnecting.
+Assign Gems to another eligible personal tab and verify only the new owner has it.
+
+On login the gateway translates each inventory registration from code ID 223 to wire
+ID 236. Registrations are 14 bytes, or 22 when flag 0x08 adds a sub-stash key. Check
+re-entry with Map or Unique tabs and verify that every key survives translation.
+
 ## Support gem sockets
 
 The code of a socket (the Sockets component's byte is code × 2, plus 1 when it holds an item) says what the client puts
@@ -346,8 +382,10 @@ level 12 Witch with Echo and two Rubies in the main hand.
 | Save, restart the servers, log in again | Supports in sockets 3 and 5, both Rubies in the sword | Loaded from the save |
 | Take Efficiency I out after that | In the backpack | `0x3d`, one support in the record |
 
-On the same client a Rusted Cuirass with an empty augment socket showed no ring with code 3 or 4, and a rune could not
-be placed. What that socket needs is not known yet.
+The 1.0 socket UI selects SoulCoresSocketEmpty for code 3. The rune replacement check also
+tests for 3. Crafting and save restoration use this code (wire byte 6 empty, 7 occupied).
+The saved array still contains only item hashes. An earlier Rusted Cuirass trial showed no
+ring with either 3 or 4, so verify the actual click as well as the bytes on a returning character.
 
 ## Mouse movement
 
@@ -626,9 +664,24 @@ chest drops. The last saved configuration is kept as mods/poe2.json.bak.
 
 ### Equipment and skill timing checks
 
+In the Cemetery of the Eternals, verify that the arena's entrance3 leads to the Hunting
+Grounds after Lachlann dies. The disabled local teleport in the same room must stay inactive.
+Re-entering with BitterGuyDestroyed should expose the exit even in a fresh instance. Check
+the reverse arrival by the arena exit and the onward road from the Hunting Grounds.
+
 For an isolated 1.0 session, use `Game_POE2_COMBAT_RULES=1` to apply combat rolls and mitigation.
 `Game_POE2_GROUND_EFFECTS=1` and `Game_POE2_GROUND_OBJECTS=1` enable ground effects and their objects.
 `Game_POE2_MONSTER_DEATH_ACTIONS=1` enables supported monster death actions with monster skills enabled.
+For 1.0, visible ground objects carry a 16-bit flag field and two floats (time left and a
+scalar defaulting to 1) before the optional radius. Verify Asinia's delayed blast with visible
+ground enabled. Check for fire, ongoing damage and a clean expiry without a client exception.
+
+Tempest Bell uses its own combo requirement. At level 3, land four eligible strikes, place one
+bell and check for one impact. Subsequent attack contacts should cause a separate wave at most
+once per 300 ms. Check removal after ten waves or six seconds. The server models direct and
+area melee contacts and attack projectile intersections. Ailment and knockback modifiers on
+the bell and the rendered animations still need live verification.
+
 These switches are opt-in. Check equipment changes with the same weapon before and after removing a ring.
 
 Compare successive strikes using each part's contact times and stat set. A slower weapon stretches
@@ -689,3 +742,76 @@ establish a safe landing. The walk grid does not validate client mesh height.
 For movement, replay a shallow diagonal along a wall, a held click, a short click
 and predictive turns. Check for duplicate orders and loss of fractional progress.
 Keep refreshing long legs until a direction order reaches the waypoint.
+
+### Movement after gear changes and held input
+
+Use the original login speed and movement_velocity_+permyriad as a pair. Recompute
+the walk speed after saved gear loads and on stat changes. Advance to the change
+time at the old speed first. Check removing the last speed modifier while walking.
+For held mouse movement, extending a straight leg with an unchanged heading keeps
+the existing direction order until its normal refresh. Turns and short goals still
+need immediate orders. Compare diagonal repeats against the last sent heading.
+
+### Player gem action effects (1.0)
+
+Regenerate gems.json with the matching client tables. GrantedEffects supplies
+default behaviour, art and hit selectors when the primary set omits them.
+Actor spawn and skill refresh use the same per-part records. Merge level stats
+with each part's own constants before scaling radii and lifetimes. A harmless
+opening action still needs its effect inputs. Keep charge-dependent projectile
+counts conditional and keep visual overrides out of weapon damage calculations.
+
+For a visual check in an isolated session, compare Glacial Cascade's wave and
+final burst, both Rolling Slam impacts and Falling Thunder with and without
+power charges. Repeat after resocketing. Serialization tests alone cannot
+confirm the client rendered a particle or played the animation to completion.
+
+### Area re-entry, movement and identification
+
+Auth keeps the same area instance until eight minutes after its last occupant
+leaves. This is a local server setting. A disconnect after transfer cannot
+extend the old timer. Gateway now sends leave on disconnect and keeps campaign
+kills independently of the experience penalty switch. A dormant add or a
+monster waiting underground can have zero life before activation. Preserve
+both on re-entry. Check 0x1e for the same instance ID before expiry and a new
+one afterwards. Gateway publishes kills before issuing a transfer and merges
+late deaths on disconnect. With the default seed 1 and generation enabled,
+Auth starts with a randomized instance ID and chooses a new terrain seed
+for each new Act 1 field instance, including the first after restart. The
+Gateway checks generation before sending 0x1e and tries two adjacent seeds
+before using a tested layout (3 in the mausoleum, 2 elsewhere). The
+Riverbank intro and manor retain the two fixed layouts. Towns, later acts,
+explicit map seeds and capture-only servers keep their existing seed rules.
+Check minimap visibility
+in a live isolated session without deleting client caches.
+
+On 1.0, VisibleServerGroundEffect includes an empty Stats component after
+Buffs and before tasks. This also applies to the ghostflame left by Asinia.
+
+For monster movement, compare a long straight chase with a short turn.
+Use the variety speed and client repath interval. A simulated straight walk
+can skip one redundant correction. A speed change replaces the old plan.
+A short chase leg can turn on arrival without an intermediate stop.
+
+Magic, rare and unique equipment normally drops unidentified. The optional
+autoidentify module can override this per rarity. Disable all three choices
+for manual identification. Check drag, quick equip and saved inventories.
+A Scroll of Wisdom reveals the existing explicit mods. Normal items keep
+their base properties.
+
+### Waypoint local accounts
+
+The desktop profile uses GameServer.Auth local-accounts as a one-request
+offline command. Supply a single JSON line through stdin. The supported Op
+values are list, register (Name and Password), select (Name) and credit
+(Name and positive uint Points). The reply contains Error, Active and Accounts
+with only Name, Characters and Points. Never put passwords on the command line.
+The launcher requires the local services to be stopped before changing data.
+SQLite online backups in the sibling account-backups directory include the WAL
+contents. Keep these files as private as the original saves.
+
+Selection is stored in the database metadata. Game_POE2_ACCOUNT still takes
+precedence. The local Steam profile trusts the selected identity automatically.
+A password registered here is not an access barrier for that profile. Credit
+adds to Poe2ShopPoints in a transaction and requires no character or payment.
+Refresh the list to verify a balance if a command is interrupted.

@@ -69,6 +69,19 @@ public class PassiveRulesPoe2Tests
     static byte[] TreeOf(IReadOnlyList<byte[]> reply) => Assert.Single(reply, m => m[0] == 0 && m[1] == InstancePassivesPoe2.CharacterPassivesId);
 
     [Fact]
+    public void ReturningPlayerReceivesSavedTreeAndChoicesBeforeAreaEntry()
+    {
+        var player = new PlayerObjectPoe2(200, 200, 100, ClassRow: WarriorRow, Experience: 7);
+        var session = new InstanceSessionPoe2(player, levelStarts: [0, 1, 2, 3, 4, 5, 6, 7],
+            passives: [B, Poe2Passives.Encode(A, C)]);
+        var entry = session.Handle(AreaGenerated, 0).ToList();
+        var tree = TreeOf(entry);
+        Assert.Equal(InstancePassivesPoe2.CharacterPassives(8, WarriorRow, [A, B], [(A, C)]), tree);
+        int enter = entry.FindIndex(m => (m[0] << 8 | m[1]) == InstanceProtocolPoe2.EnterAreaId);
+        Assert.Equal(enter - 1, entry.IndexOf(tree));
+    }
+
+    [Fact]
     public void The_client_counts_weapon_set_nodes_once_for_both_sets_and_ascendancy_nodes_apart()
     {
         // Two main nodes, two on set I, one on set II: 2 + max(2, 1) passive points, 2 weapon set points.

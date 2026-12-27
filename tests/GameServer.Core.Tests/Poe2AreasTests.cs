@@ -26,6 +26,15 @@ public class Poe2AreasTests
     static Poe2Areas.Area Area(string id) => Poe2Areas.ById(id)!;
 
     [Fact]
+    public void Cemetery_rooms_identify_the_two_tombs_without_numbered_entrances()
+    {
+        var exits = Poe2Areas.Exits(Area("G1_7"), [
+            new(Animate, null, "entrance_mausoleum_2.arm", 1, 2, 0),
+            new(Animate, null, "entrance_tomb_5.arm", 3, 4, 0)], []);
+        Assert.Equal([Area("G1_8").Hash, Area("G1_9").Hash], exits.Select(e => e.DestinationHash16));
+    }
+
+    [Fact]
     public void Each_exit_leads_to_the_connection_its_room_is_the_entrance_to()
     {
         var notes = new List<string>();

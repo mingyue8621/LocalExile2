@@ -1,4 +1,5 @@
 ﻿using System.Runtime.CompilerServices;
+using GameServer.Core.Protocol;
 using GameServer.Core.Protocol.Instance;
 
 namespace GameServer.Core.World;
@@ -44,9 +45,8 @@ public static class Poe2Crafting
     /// the 1.0 client's tooltip has a number; these are PoE1's 5 / 2 / 1, which poe2db's pages do not contradict.</summary>
     public const int NormalQuality = 5, MagicQuality = 2, RareQuality = 1;
 
-    /// <summary>The colour an augment (rune) socket is sent with. Unconfirmed: the Sockets reader is PoE1's (wave 46);
-    /// white is what the gems' support sockets use.</summary>
-    public const SocketColour AugmentSocketColour = SocketColour.White;
+    /// <summary>1.0 uses socket type 3 for augments (SoulCoresSocketEmpty). The low wire bit is occupancy.</summary>
+    public static SocketColour AugmentSocketColour => Poe2Build.Is100 ? (SocketColour)3 : SocketColour.White;
 
     /// <summary>TieredCurrency (build 26744644) for a run without data/poe2/crafting.json.</summary>
     public static readonly IReadOnlyDictionary<string, int> DefaultTiered = new Dictionary<string, int>

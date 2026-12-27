@@ -256,6 +256,32 @@ public class Poe2WireIdsTests
     }
 
     [Fact]
+    public void InventoryBatchPreservesSubStashKeysAndTranslatesEveryHeader()
+    {
+        var slot = InstanceInventoriesPoe2.PlayerDefaults[0];
+        byte[][] parts = [
+            InstanceInventoriesPoe2.AddInventory(1, slot),
+            InstanceInventoriesPoe2.AddInventory(2048, slot, subStash: 0x12345678df000001UL),
+            InstanceInventoriesPoe2.AddInventory(2049, slot, subStash: 42),
+            InstanceInventoriesPoe2.AddInventory(2, slot)
+        ];
+        byte[] batch = [.. parts.SelectMany(p => p)];
+        Assert.Equal(parts.Length, InstanceInventoriesPoe2.RegistrationCount(batch));
+        Assert.Throws<InvalidDataException>(() => InstanceInventoriesPoe2.RegistrationCount(parts[1][..14]));
+        foreach (var ids in new[] { Poe2WireIds.Client100, Poe2WireIds.Client101 })
+        {
+            var wire = ids.ToWire(batch, InstanceInventoriesPoe2.AddInventoryLength);
+            int at = 0;
+            foreach (var part in parts)
+            {
+                Assert.Equal(236, wire[at + 1]);
+                Assert.Equal(part[2..], wire[(at + 2)..(at + part.Length)]);
+                at += part.Length;
+            }
+        }
+    }
+
+    [Fact]
     public void A_buffer_of_equal_messages_gets_every_id_rewritten()
     {
         byte[] three = [.. Enumerable.Repeat(InstanceInventoriesPoe2.AddInventory(1, InstanceInventoriesPoe2.PlayerDefaults[0]), 3).SelectMany(m => m)];

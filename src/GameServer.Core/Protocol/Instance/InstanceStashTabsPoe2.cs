@@ -61,7 +61,28 @@ public static class InstanceStashTabsPoe2
     public static InstanceStash.Tab Record(int index, int storage, SavedStashTab saved, ushort parent) =>
         new((ushort)index, saved.Name, InstanceStashPoe2.TabInventoryId(storage), saved.Type, R, G, B,
             Flags: IsPremium(saved.Type) ? InstanceStash.TabFlags.Premium : InstanceStash.TabFlags.None,
-            Position: (ushort)index, Parent: parent, Loaded: true, U2c: saved.Colour);
+            Position: (ushort)index, Parent: parent, Loaded: true, U2c: saved.Colour, Affinities: saved.Affinities);
+
+    // 1.0 wire 0x102 (code 0xf4), distinct from QuickDepositAffinity (code 0x102).
+    public const ushort SetAffinitiesId = 0xf4;
+    public static int? AffinitiesLength(ReadOnlySpan<byte> m) =>
+        m.Length < 7 || m.Length < 7 + 2 * m[6] ? null : 7 + 2 * m[6];
+
+    public static (ushort Tab, uint Enable, uint Disable)? ReadAffinities(ReadOnlySpan<byte> m)
+    {
+        if (AffinitiesLength(m) != m.Length || BinaryPrimitives.ReadUInt16BigEndian(m) != SetAffinitiesId
+            || m[3] != InstanceStash.Personal || m[6] is 0 or > 32) return null;
+        uint enable = 0, disable = 0;
+        for (int i = 7; i < m.Length; i += 2)
+        {
+            if (m[i] >= 32 || m[i + 1] > 1) return null;
+            uint bit = 1u << m[i];
+            if (((enable | disable) & bit) != 0) return null;
+            if (m[i + 1] == 1) enable |= bit;
+            else disable |= bit;
+        }
+        return (BinaryPrimitives.ReadUInt16BigEndian(m[4..]), enable, disable);
+    }
 
     public const ushort RenameTabId = 0xed, ColourTabId = 0xee;
 

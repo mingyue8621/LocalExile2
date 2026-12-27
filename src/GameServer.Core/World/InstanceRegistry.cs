@@ -7,20 +7,21 @@ namespace GameServer.Core.World;
 /// <item>Each league shares one town instance. A capture tour can request a private layout with another seed.</item>
 /// <item>Other areas can have any number of instances. A plain area transition click joins the character's previous live instance of
 /// that area, else creates one; the instance chooser (Ctrl+click on an area transition) lists them and can create a new one.</item>
-/// <item>An instance is kept for <see cref="Lifetime"/> (default 6 minutes, within the observed 5–7) after its last player
+/// <item>An instance is kept for <see cref="Lifetime"/> (default 8 minutes) after its last player
 /// leaves, then it is gone; a town is recreated on the next entry.</item>
 /// </list>
 /// Thread-safe. Time comes from <see cref="TimeProvider"/> so tests can move it.
 /// </summary>
-public sealed class InstanceRegistry(TimeProvider? clock = null)
+public sealed class InstanceRegistry(TimeProvider? clock = null, uint firstId = 1)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly object _lock = new();
     private readonly Dictionary<ulong, AreaInstanceState> _instances = [];
     private readonly Dictionary<(string Character, string League, ushort Area), ulong> _last = [];
-    private ulong _nextId = 1;
+    private readonly Dictionary<(string Character, string League, ushort Area), uint> _renewals = [];
+    private ulong _nextId = firstId;
 
-    public TimeSpan Lifetime { get; init; } = TimeSpan.FromMinutes(6);
+    public TimeSpan Lifetime { get; init; } = TimeSpan.FromMinutes(8);
 
     /// <summary>Areas that are towns (WorldAreas.IsTown), by HASH16. Defaults to the towns known so far.</summary>
     public IReadOnlySet<ushort> Towns { get; init; } = Poe2Areas.Act1.Where(a => a.Town).Select(a => a.Hash).ToHashSet();
@@ -29,6 +30,9 @@ public sealed class InstanceRegistry(TimeProvider? clock = null)
 
     /// <summary>New non-town instances can pin a seed for reproducible generation. Towns use 1.</summary>
     public Func<ushort, uint>? SeedFor { get; init; }
+
+    /// <summary>Optional replacement for the configured seed after an empty instance expires.</summary>
+    public Func<ushort, uint, uint>? SeedAfterExpiry { get; init; }
 
     /// <summary>The instance a character enters for <paramref name="area"/> without choosing: the town's single instance,
     /// else the character's previous live instance of that area, else a new one.</summary>
@@ -41,7 +45,8 @@ public sealed class InstanceRegistry(TimeProvider? clock = null)
             if (_last.TryGetValue((character.ToUpperInvariant(), LeagueKey(league), area), out ulong id)
                 && _instances.TryGetValue(id, out var previous) && CanEnter(previous, soloIdentity ?? character, league, solo))
                 return Join(previous, character);
-            return Join(CreateLocked(area, league, solo ? soloIdentity ?? character : null), character);
+            uint next = _renewals.GetValueOrDefault((character.ToUpperInvariant(), LeagueKey(league), area));
+            return Join(CreateLocked(area, league, solo ? soloIdentity ?? character : null, next), character);
         }
     }
 
@@ -76,8 +81,8 @@ public sealed class InstanceRegistry(TimeProvider? clock = null)
         lock (_lock)
         {
             if (!_instances.TryGetValue(id, out var inst)) return;
-            inst.Players.Remove(character);
-            if (inst.Players.Count == 0) inst.EmptySince = _clock.GetUtcNow();
+            // A transfer already removes the player. Its later disconnect must not restart the timer.
+            if (inst.Players.Remove(character) && inst.Players.Count == 0) inst.EmptySince = _clock.GetUtcNow();
         }
     }
 
@@ -124,7 +129,7 @@ public sealed class InstanceRegistry(TimeProvider? clock = null)
 
     public AreaInstanceState? Get(ulong id)
     {
-        lock (_lock) return _instances.GetValueOrDefault(id);
+        lock (_lock) { Prune(); return _instances.GetValueOrDefault(id); }
     }
 
     private static string LeagueKey(string? league) => string.IsNullOrWhiteSpace(league) ? "STANDARD" : league.Trim().ToUpperInvariant();
@@ -153,7 +158,9 @@ public sealed class InstanceRegistry(TimeProvider? clock = null)
             if (other != inst && other.Players.Remove(character) && other.Players.Count == 0) other.EmptySince = _clock.GetUtcNow();
         inst.Players.Add(character);
         inst.EmptySince = null;
-        _last[(character.ToUpperInvariant(), inst.League, inst.AreaHash)] = inst.Id;
+        var key = (character.ToUpperInvariant(), inst.League, inst.AreaHash);
+        _renewals.Remove(key);
+        _last[key] = inst.Id;
         return inst;
     }
 
@@ -163,7 +170,12 @@ public sealed class InstanceRegistry(TimeProvider? clock = null)
         foreach (var inst in _instances.Values.Where(i => i.EmptySince is { } t && now - t >= Lifetime).ToList())
         {
             _instances.Remove(inst.Id);
-            foreach (var key in _last.Where(kv => kv.Value == inst.Id).Select(kv => kv.Key).ToList()) _last.Remove(key);
+            foreach (var key in _last.Where(kv => kv.Value == inst.Id).Select(kv => kv.Key).ToList())
+            {
+                _last.Remove(key);
+                if (!inst.IsTown && SeedAfterExpiry?.Invoke(inst.AreaHash, inst.Seed) is > 0 and var next)
+                    _renewals[key] = next;
+            }
         }
     }
 }

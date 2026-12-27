@@ -23,6 +23,13 @@ partial class Program
     /// <summary>The room point an area's boss stands at (PoE1's Gateway uses the same, Agents/docs/protocol/12-quests.md §6).</summary>
     const string MapBossPoint = "mapboss";
 
+    internal static IEnumerable<Poe2RoomPoint> Poe2BossMarkers(string area, IReadOnlyList<Poe2RoomPoint> points)
+    {
+        var markers = points.Where(p => p.Name == MapBossPoint);
+        if (area != "G1_7" || markers.Any()) return markers;
+        return points.Where(p => p.Name == "Metadata/MiscellaneousObjects/PathMarkers/BitterGuyPath_End");
+    }
+
     static void Poe2BossDied(string remote, string key, string boss)
     {
         Poe2KilledBosses.Add(key, boss);
@@ -49,7 +56,7 @@ partial class Program
         IReadOnlyList<Poe2Areas.PlacedObject> objects, IReadOnlyList<Poe2RoomPoint> points, ServerLevelsPoe2.AreaData? map)
     {
         if (!Poe2Bosses.Enabled) return objects;
-        var spots = points.Where(p => p.Name == MapBossPoint).Select(p => Poe2BossSpot(p, map))
+        var spots = Poe2BossMarkers(area, points).Select(p => Poe2BossSpot(p, map))
             .Concat(objects.Where(o => o.Type.EndsWith("BossRoomMinimapIcon", StringComparison.Ordinal)).Select(o => (o.X, o.Y, o.Rotation)));
         return Poe2BossTable.Value.Place(area, objects, spots, Poe2KilledBosses.In(key),
             line => Console.WriteLine($"[gateway] {remote} {area}: {line}"));

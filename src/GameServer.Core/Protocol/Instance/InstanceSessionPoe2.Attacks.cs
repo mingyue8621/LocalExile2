@@ -59,7 +59,8 @@ public sealed partial class InstanceSessionPoe2
     // of the player (a strike on a target), else on the monsters within Radius cells of Centre (the nearest one only when
     // Single). Carry, when set, is where the action has taken the player by then.
     private sealed record SkillHit(double At, (int X, int Y) Centre, int? Target, double Radius, bool Single, int Minimum,
-        int Maximum, int Stun, (int X, int Y)? Carry, double Reach, double? Released = null, AttackUse? Use = null, int Set = 0);
+        int Maximum, int Stun, (int X, int Y)? Carry, double Reach, double? Released = null, AttackUse? Use = null, int Set = 0,
+        SpikeLine? Line = null);
 
     private readonly List<SkillHit> _skillHits = [];
 
@@ -79,6 +80,7 @@ public sealed partial class InstanceSessionPoe2
         public int PierceChance;
         public bool Pierced, Forked, Chained, Burst;
         public bool CanFork;
+        public uint? BellTouched;
         public bool FromPlayer = true;
         // The monster the use named, and this arrow's place in its volley: at the release the volley turns to where
         // the monster is then (ReleaseAim, InstanceSessionPoe2.Spells.cs).
@@ -125,11 +127,12 @@ public sealed partial class InstanceSessionPoe2
         int part = _strikeChain is { } last && last.Skill == use.SkillId && last.Effect == effect
             && _playerAction?.SkillId == use.SkillId && now <= last.End + DefaultActionQueueSeconds
             ? (last.Part + 1) % count : 0;
-        string? key = part == count - 1 ? "final" : part switch
+        string? key = part switch
         {
             1 => "second", 2 => "third", 3 => "fourth", 4 => "fifth", 5 => "sixth", _ => null,
         };
-        int set = key is null ? 0 : use.Value(0, $"statset_index_for_{key}_animation_combo_index");
+        int set = part == count - 1 ? use.Value(0, "statset_index_for_final_animation_combo_index") : 0;
+        if (set == 0 && key is not null) set = use.Value(0, $"statset_index_for_{key}_animation_combo_index");
         return (part, set > 0 && set < use.Count ? set : 0);
     }
 
@@ -289,8 +292,18 @@ public sealed partial class InstanceSessionPoe2
                         hits[k].Radius == 0, min, max, hits[k].Stun, null, hitReach + AreaSlack, Use: use, Set: use.SetOfHit(k)));
                 }
                 break;
+            case AttackShapePoe2.Slam when Poe2Build.Is100 && use.Gem.Is("IsTempestBell") && hits.Count >= 2:
+            {
+                // Only the impact belongs to this swing. The shockwave requires a later hit.
+                var centre = AttacksPoe2.MoveEnd(from, aim, AreaCells(use.Value(0, "melee_conditional_step_distance")), _walkable);
+                var (min, max) = AttacksPoe2.Damage(weapon, hits[0]);
+                _skillHits.Add(new(contact, centre, null, AreaCells(hits[0].Radius) + AreaSlack, false,
+                    min, max, hits[0].Stun, null, 0, Use: use, Set: 1));
+                break;
+            }
             case AttackShapePoe2.Slam:
             {
+                if (BeginCascade(use, hits[0], from, aim, contact, swing + seconds)) break;
                 // As wave 30's: the first area at the weapon's reach, the later ones at the reach plus the gem's action
                 // distance plus a roll, where the player ends.
                 if (monster is null && aim != (0, 0) && contacts?.Length == hits.Count && PlayerTravel(effectId, seconds) is { } way)
@@ -439,9 +452,19 @@ public sealed partial class InstanceSessionPoe2
         {
             if (hit.Carry is { } carry) Walk.Place(carry.X, carry.Y, now);
             var player = Walk.Cell(now);
+            if (Poe2Build.Is100 && hit.Set == 1 && hit.Use is { } placement && placement.Gem.Is("IsTempestBell"))
+            {
+                foreach (var msg in PlaceBell(placement, hit.Centre, now)) yield return msg;
+            }
+            else if (_bell is not null && hit.Maximum > 0 && hit.Use?.Has(hit.Set, "cannot_damage_bell_or_anvil") != true)
+            {
+                var at = hit.Target is int target ? MonsterCell(target, now) : hit.Centre;
+                if (hit.Target is null || Distance(player, at) <= hit.Reach)
+                    foreach (var msg in StrikeBell(at, hit.Radius, now)) yield return msg;
+            }
             foreach (int i in Struck(hit, player, now))
                 foreach (var msg in HitMonster(i, hit.Minimum, hit.Maximum, hit.Stun, player, melee: true, now, hit.Use, hit.Set)) yield return msg;
-            if (hit.Use is { } use && hit.Set == use.SetOfHit(0))
+            if (hit.Line is null && hit.Use is { } use && hit.Set == use.SetOfHit(0))
                 foreach (var msg in AttackFollowUps(use, hit.Centre, null, (hit.Centre.X - player.X, hit.Centre.Y - player.Y), now)) yield return msg;
         }
         foreach (var msg in ProjectilesTick(now)) yield return msg;
@@ -471,7 +494,8 @@ public sealed partial class InstanceSessionPoe2
             yield break;
         }
         for (int i = 0; i < _monsters.Count; i++)
-            if (i != hit.Target && _monsterLife[i] > 0 && Distance(MonsterCell(i, now), centre) <= hit.Radius) yield return i;
+            if (i != hit.Target && _monsterLife[i] > 0 && Distance(MonsterCell(i, now), centre) <= hit.Radius
+                && (hit.Line is null || hit.Line.Contains(MonsterCell(i, now)))) yield return i;
     }
 
     // One hit of an attack skill on the i-th monster: it turns on the player, the action hit (0x1cd; a melee one with the
@@ -490,6 +514,17 @@ public sealed partial class InstanceSessionPoe2
         if (CombatRules && roll is null) yield break;
         NoteHitSkill(i, skill);   // wave 95: only a hit that lands earns the kill's and stun's charges
         damage = roll?.Damage ?? damage;
+        if (damage > 0 && use?.Own(set, "active_skill_consume_enemy_freeze_to_gain_damage_+%_final") is > 0 and var bonus
+            && IsMonsterFrozen(i, now))
+        {
+            var ailment = _spellAilments[i];
+            var state = _monsterStates[i];
+            if (state.FreeAt == ailment.FrozenUntil) state.FreeAt = now;
+            if (state.NextDecision == ailment.FrozenUntil) state.NextDecision = now;
+            ailment.FrozenUntil = now;
+            damage = Increased(damage, bonus);
+            foreach (var message in RemoveBuff(MonsterId(i), "frozen")) yield return message;
+        }
         if (damage > 0 && melee && use is not null && AttacksPoe2.ShapeOf(use.Gem, use.Combat) == AttackShapePoe2.Strike)
             UpdateCombo(skill, consume: false);
         yield return TrackHit(melee
@@ -557,6 +592,13 @@ public sealed partial class InstanceSessionPoe2
                     // It bursts at the wall, on the last open ground.
                     (wall, done) = (Math.Max(0, along - FlightStep), true);
                     break;
+                }
+                if (_bell is { } bell && p.BellTouched != bell.Id && p.Maximum > 0
+                    && p.Use?.Has(p.Set, "cannot_damage_bell_or_anvil") != true
+                    && Poe2Projectiles.Touches(((int)Math.Round(bx), (int)Math.Round(by)), p.CollisionRadius, bell.Cell, BellSize))
+                {
+                    p.BellTouched = bell.Id;
+                    foreach (var msg in StrikeBell(bell.Cell, 0, now)) yield return msg;
                 }
                 int? struck = null;
                 for (int i = 0; i < _monsters.Count && struck is null; i++)

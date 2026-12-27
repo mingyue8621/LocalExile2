@@ -79,7 +79,7 @@ sys.argv = sys.argv[:1] + ([BUNDLES] if BUNDLES else [])
 import dat  # noqa: E402
 import ot_components  # noqa: E402
 import monster_varieties  # noqa: E402
-from server_objects import ot_candidates, ot_of, talk_option  # noqa: E402
+from server_objects import base_events, ot_candidates, ot_of, talk_option  # noqa: E402
 
 # QUEST_OBJECTS_OUT writes elsewhere (to compare a new output with the one in data/poe2 first).
 OUT = os.environ.get("QUEST_OBJECTS_OUT") or os.path.join(REPO, "data", "poe2", "quest-objects.json")
@@ -180,6 +180,7 @@ def main():
             continue
         row = npc_rows.get(t)
         rows.append({"id": t, "components": components, "model": m["animated_object"],
+                     "baseEvents": base_events(m),
                      "sharedStates": m["shared_states"], "questFlagStates": m["quest_flag_states"],
                      "talk": talk.get(row, []) if "NPC" in components else [], "npcRow": row if "NPC" in components else None})
         if m["shared_timers"]:

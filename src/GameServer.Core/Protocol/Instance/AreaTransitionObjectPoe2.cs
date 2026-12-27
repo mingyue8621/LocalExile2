@@ -17,6 +17,7 @@ public sealed record AreaTransitionObjectPoe2(int GridX, int GridY, ushort Desti
     string? Model = null, (int X, int Y)? InAreaTarget = null)
 {
     public const string MetadataPath = "Metadata/MiscellaneousObjects/AreaTransition";
+    public string? GuardedBy { get; init; }
 
     /// <summary>The ride of an in-area transition with an object type of its own (Ogham Manor's lift), or null.</summary>
     public InAreaLiftPoe2? Lift { get; init; }

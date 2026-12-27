@@ -283,15 +283,103 @@ public static class InstanceGemsPoe2
         // without them its volley fired the innate one projectile while the server flew the gem's and supports' count.
         var projectile = World.Poe2SkillRecordStats.PlayerProjectileStats(SkillCooldownPoe2.SkillStats(gem, level),
             gem.Effect.Sets is [var set, ..] ? set.Flags : null, gem.Effect.Types, modifiers.AdditionalProjectiles);
-        if (Poe2Build.Is100 && modifiers.ComboRequired > 0)
-            projectile = [.. projectile, (ComboRequiredStat, modifiers.ComboRequired), (ComboStackingStat, 1), (ComboCurrentStat, 0)];
+        int requiredCombo = modifiers.ComboRequired;
+        if (gem.Effect.Is("IsTempestBell"))
+            requiredCombo = Math.Max(requiredCombo, SkillCooldownPoe2.SkillStats(gem, level).GetValueOrDefault("active_skill_required_number_of_combo_stacks"));
+        if (Poe2Build.Is100 && requiredCombo > 0)
+            projectile = [.. projectile, (ComboRequiredStat, requiredCombo), (ComboStackingStat, 1), (ComboCurrentStat, 0)];
         var skill = new GrantedSkillPoe2(FirstGemSkillId + (uint)slot, rows.EffectsPerLevelRow, rows.StatSetRows[0], stats, hand?.Source ?? 0,
             AdditionalStatSetRows: rows.StatSetRows.Count > 1 ? [.. rows.StatSetRows.Skip(1)] : null, Minion: gem.Effect.Minion,
             Supports: refs.Count > 0 ? refs : null, CooldownMs: (uint)Math.Max(0, cooldown.BaseMs),
             SkillStats: projectile.Count > 0 ? projectile : null);
-        return Poe2Build.Is100 && rows.Combat is { Sets.Count: > 0 } combat
-            ? InstanceSessionPoe2.WithDisplayParts(skill, gem, Supported(combat, modifiers, gem.Effect.Is("Attack"))!, modifiers)
-            : skill;
+        if (!Poe2Build.Is100) return skill;
+        if (rows.Combat is { Sets.Count: > 0 } combat)
+            skill = InstanceSessionPoe2.WithDisplayParts(skill, gem, Supported(combat, modifiers, gem.Effect.Is("Attack"))!, modifiers);
+        return WithActionParts(skill, gem, level, modifiers);
+    }
+
+    // Stats.dat 1.0 rows + 1. Keep shape and lifetime on their own stat set, even for a
+    // non-damaging opener. Only the GrantedEffects selectors default to the primary set.
+    private static GrantedSkillPoe2 WithActionParts(GrantedSkillPoe2 skill, Poe2Gems.Gem gem, int level, SkillModifiers modifiers)
+    {
+        if (gem.Effect.Sets is not { Count: > 0 } sets) return skill;
+        int count = 1 + (skill.AdditionalStatSetRows?.Count ?? 0);
+        var parts = new List<IReadOnlyDictionary<uint, int>>(count);
+        var main = SkillCooldownPoe2.SkillStats(gem, level);
+        for (int part = 0; part < count; part++)
+        {
+            var values = new Dictionary<uint, int>(skill.DisplayParts?.ElementAtOrDefault(part) ?? new Dictionary<uint, int>());
+            parts.Add(values);
+            if (part >= sets.Count) continue;
+            var inputs = part == 0 ? main : SkillCooldownPoe2.SkillStats(gem, level, part);
+            var flags = sets[part].Flags;
+            void Put(uint key, int value)
+            {
+                if (value != 0) values[Poe2Build.Stat(key)] = value;
+            }
+            void Selector(string name, uint key) => Put(key, inputs.GetValueOrDefault(name, main.GetValueOrDefault(name)));
+            void Copy(string name, uint key) => Put(key, inputs.GetValueOrDefault(name));
+            void Scaled(string name, uint raw, uint final, double scale)
+            {
+                int value = inputs.GetValueOrDefault(name);
+                Put(raw, value);
+                Put(final, (int)Math.Round(value * scale, MidpointRounding.AwayFromZero));
+            }
+
+            if (gem.Effect.Is("IsTempestBell"))
+            {
+                if (flags.Contains("skill_show_tempest_bell_on_staff")) Put(17962, 1);
+                if (flags.Contains("cannot_damage_bell_or_anvil")) Put(18190, 1);
+                if (flags.Contains("is_bell_skill")) Put(27231, 1);
+                Copy("active_skill_required_number_of_combo_stacks", 18221);
+                Copy("active_skill_required_number_of_combo_stacks", 24375);
+                Copy("bell_hit_limit", 18395);
+                Copy("bell_hit_limit", 18396);
+                Copy("base_number_of_tempest_bells_allowed", 18402);
+                Copy("base_number_of_tempest_bells_allowed", 18403);
+                Copy("bell_shockwave_cooldown_ms", 20843);
+            }
+            Selector("skill_behaviour_variation", 0x16e7);
+            Selector("skill_art_variation", 0x152);
+            Selector("damage_hit_effect_index", 0x2b0d);
+            Copy("animation_effect_variation", 0x509);
+            // Keep approach, combo selection and release geometry on the same part as the action.
+            Copy("melee_conditional_step_distance", 0x3d3b);
+            Copy("moving_melee_conditional_step_distance", 0x41ee);
+            Copy("attack_maximum_action_distance_+", 0x41f2);
+            Copy("statset_index_for_second_animation_combo_index", 0x4202);
+            Copy("statset_index_for_third_animation_combo_index", 0x4203);
+            Copy("statset_index_for_fourth_animation_combo_index", 0x4204);
+            Copy("statset_index_for_fifth_animation_combo_index", 0x4205);
+            Copy("statset_index_for_sixth_animation_combo_index", 0x4206);
+            Copy("statset_index_for_final_animation_combo_index", 0x4ad9);
+            Copy("supplementary_stat_container_attack_speed_+%_final", 0x4372);
+            Copy("skill_animation_duration_multiplier_override", 0x3de8);
+            Copy("channel_skill_end_animation_duration_override_ms", 0x424a);
+            Copy("action_required_target_facing_angle_tolerance_degrees", 0x4577);
+            Copy("active_skill_projectile_speed_+%_variation_final", 0x19b8);
+            Copy("wall_expand_delay_ms", 0x1f3);
+            Copy("base_skill_detonation_time", 0x54a0);
+            Copy("blood_dash_slash_cone_angle", 0x6010);
+            Scaled("base_skill_effect_duration", 0x15b, 0x160, modifiers.DurationMultiplier);
+            Scaled("base_secondary_skill_effect_duration", 0xbe9, 0xbea, modifiers.DurationMultiplier);
+            double radius = modifiers.RadiusMultiplier * (100 + Poe2SkillRecordStats.TotalAreaRadiusPercent(inputs, flags)) / 100;
+            Scaled("active_skill_base_area_of_effect_radius", 0x42b5, 0x42b6, radius);
+            Scaled("active_skill_base_secondary_area_of_effect_radius", 0x42b8, 0x42b9, radius);
+            Scaled("active_skill_base_tertiary_area_of_effect_radius", 0x42bb, 0x42bc, radius);
+            Copy("geometry_attack_arc_angle", 0x1914);
+            Copy("upheaval_number_of_spikes", 0x815);
+            Copy("cascade_attack_radius_per_stage_+1_per_100", 0x41ec);
+            Scaled("cascade_attack_base_total_distance", 0x44b3, 0x4374, 1);
+            Copy("cascade_attack_starting_distance_offset", 0x4390);
+            Copy("cascade_attack_ease_in_exponent_%", 0x4391);
+            Copy("glacial_cascade_attack_final_spike_rect_length", 0x4459);
+            Copy("cascade_aftershock_additional_offset_distance", 0x5d0e);
+            Copy("lightning_strike_base_number_of_projectiles_per_power_charge", 0x4235);
+            Copy("spark_pathing_width_bounds", 0x41f7);
+            Copy("spark_min_time_between_target_clearing_ms", 0x520b);
+        }
+        return skill with { DisplayParts = parts };
     }
 
     /// <summary>virtual_base_spell_cast_time_ms, combined_cast_speed_+% and combined_cast_speed_+%_final (Stats rows

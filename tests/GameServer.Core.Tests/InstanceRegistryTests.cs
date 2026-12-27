@@ -13,6 +13,50 @@ public class InstanceRegistryTests
     }
 
     [Fact]
+    public void Campaign_renewal_only_changes_seed_after_eight_continuous_empty_minutes()
+    {
+        var clock = new FakeClock();
+        var reg = new InstanceRegistry(clock) { SeedFor = _ => 1, SeedAfterExpiry = Poe2Areas.RefreshSeed };
+        var first = reg.Enter(Clearfell, "a");
+        reg.Enter(Town, "a");
+        clock.Now += TimeSpan.FromSeconds(479);
+        Assert.Same(first, reg.Enter(Clearfell, "a"));
+        clock.Now += TimeSpan.FromMinutes(9);
+        Assert.Same(first, reg.Get(first.Id));
+        reg.Enter(Town, "a");
+        clock.Now += TimeSpan.FromSeconds(480);
+        Assert.Null(reg.EnterExisting(first.Id, "a"));
+        var next = reg.Enter(Clearfell, "a");
+        Assert.NotEqual(first.Id, next.Id);
+        Assert.Equal(2u, next.Seed);
+        Assert.Equal(1u, reg.Enter(Clearfell, "other").Seed);
+        reg.Leave(next.Id, "a");
+        clock.Now += TimeSpan.FromMinutes(8);
+        Assert.Equal(1u, reg.Enter(Clearfell, "a").Seed);
+        Assert.Equal(3u, Poe2Areas.RefreshSeed(0x918a, 1));
+        Assert.Equal(0u, Poe2Areas.RefreshSeed(Town, 1));
+        Assert.Equal(0u, Poe2Areas.RefreshSeed(0xffff, 1));
+    }
+
+    [Fact]
+    public void Empty_area_expires_eight_minutes_after_last_player_even_with_a_late_disconnect()
+    {
+        var clock = new FakeClock();
+        var reg = new InstanceRegistry(clock) { SeedFor = _ => 1 };
+        var area = reg.Enter(Clearfell, "a");
+        reg.EnterExisting(area.Id, "b");
+        reg.Enter(Town, "a");
+        clock.Now += TimeSpan.FromMinutes(10);
+        Assert.Same(area, reg.Get(area.Id));
+        reg.Leave(area.Id, "b");
+        clock.Now += TimeSpan.FromSeconds(479);
+        reg.Leave(area.Id, "a");
+        Assert.Same(area, reg.Get(area.Id));
+        clock.Now += TimeSpan.FromSeconds(1);
+        Assert.NotEqual(area.Id, reg.Enter(Clearfell, "a").Id);
+    }
+
+    [Fact]
     public void A_town_has_one_instance_for_everyone()
     {
         var reg = new InstanceRegistry();

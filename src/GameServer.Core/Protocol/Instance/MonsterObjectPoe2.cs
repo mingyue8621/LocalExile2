@@ -127,6 +127,20 @@ public sealed record MonsterObjectPoe2(int GridX, int GridY, uint Life, IReadOnl
     public byte[] Blob()
     {
         if (!CanSerialize(Components)) throw new ArgumentException($"unsupported components: {string.Join(", ", Components)}");
+        return WriteBlob();
+    }
+
+    // InanimateObject plus the bell's Actor and one shared state. No Monster or item components.
+    internal static byte[] BellBlob(int x, int y, uint owner) =>
+        new MonsterObjectPoe2(x, y, 1, ["Positioned", "Animated", "Pathfinding", "Stats", "Buffs", "Life",
+            "BaseEvents", "Actor", "StateMachine"], SharedStates: ["recalled"])
+        {
+            ExtraStats = [(17909, (int)owner), (27230, 1), (17634, 1), (390, 1), (2254, 1),
+                (9844, 1), (2051, 1), (18493, 1)]
+        }.WriteBlob();
+
+    private byte[] WriteBlob()
+    {
         var w = new BlobWriter();
         w.U8(0x02);         // object flags: bit 1, in the wake zone (outside it the object is neither drawn nor updated)
         w.U8(0);            // base data entry count

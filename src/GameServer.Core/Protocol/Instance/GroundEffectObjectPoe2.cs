@@ -6,12 +6,14 @@ namespace GameServer.Core.Protocol.Instance;
 /// (its .ot: BaseEvents, Positioned (object_size 0, not blocking), Animated, GroundEffect (object_type "Server"), Buffs,
 /// and a client Render hiding buff visuals); ServerOnlyGroundEffect is <c>server_only</c> and ClientOnlyGroundEffect
 /// <c>client_only</c>, neither sent. Its components in deserialize order are Positioned, BaseEvents, Animated,
-/// GroundEffect, Buffs:
+/// GroundEffect, Buffs, then Stats on 1.0:
 /// <list type="bullet">
 /// <item>Positioned: the monsters' 17 bytes (i32 x, i32 y, f32 rotation, u16 team, three u8);</item>
 /// <item>Animated: u8 0, or u8 1 and the `WStr32` .ao (the GroundEffects row's first AOFile; whether the client also
 /// sets it from the row is not traced, so it is sent);</item>
-/// <item>GroundEffect, the creation reader <c>0x141d8ae80</c> (component vtable <c>0x1434df038</c> slot 19; name getter
+/// <item>GroundEffect on 1.0: u16 row, u16 flags, f32 remaining seconds, f32 scalar (default 1), optional
+/// radius, then the Animated suffix. The older layout below remains for the other build.
+/// GroundEffect, the creation reader <c>0x141d8ae80</c> (component vtable <c>0x1434df038</c> slot 19; name getter
 /// <c>0x141d889b0</c> → "GroundEffect"; its writer <c>0x141d8a9f0</c> mirrors it): u16 GroundEffects row (checked
 /// against the table's row count, stride 0xeb, stored at +0x38), then <c>0x141d8ab30</c>: u8 flags, u32 the f32 time
 /// left in seconds (+0x58; the constructor's default is +infinity, the tick 0x141d891e0 counts it down and at 0 ends the
@@ -34,7 +36,9 @@ public sealed record GroundEffectObjectPoe2(int GridX, int GridY, ushort EffectR
 {
     public const string TypePath = "Metadata/Effects/Spells/ground_effects/VisibleServerGroundEffect";
 
-    public static readonly string[] Components = ["Positioned", "BaseEvents", "Animated", "GroundEffect", "Buffs"];
+    public static readonly string[] Components = Poe2Build.Is100
+        ? ["Positioned", "BaseEvents", "Animated", "GroundEffect", "Buffs", "Stats"]
+        : ["Positioned", "BaseEvents", "Animated", "GroundEffect", "Buffs"];
 
     /// <summary>GroundEffect's flags: bit 0 the radius byte follows; bit 6 the constructor's +0x5e (1).</summary>
     public const byte RadiusFlag = 0x01, DefaultFlag = 0x40;
@@ -52,7 +56,11 @@ public sealed record GroundEffectObjectPoe2(int GridX, int GridY, ushort EffectR
 
     void WriteGroundEffect(BlobWriter w)
     {
-        w.U16(EffectRow).U8(RadiusFlag | DefaultFlag).F32(Seconds).U8(RadiusByte);
+        w.U16(EffectRow);
+        // In 1.0 the constructor default moved to bit 8. Bit 6 is a different property.
+        if (Poe2Build.Is100) w.U16(0x0100 | RadiusFlag).F32(Seconds).F32(1);
+        else w.U8(RadiusFlag | DefaultFlag).F32(Seconds);
+        w.U8(RadiusByte);
         w.U8(0).F32(0);     // Animated is there: the animation and its start time
     }
 
@@ -69,6 +77,7 @@ public sealed record GroundEffectObjectPoe2(int GridX, int GridY, ushort EffectR
                 case "Animated": if (Model is null) w.U8(0); else w.U8(1).WStr32(Model); break;
                 case "GroundEffect": WriteGroundEffect(w); break;
                 case "Buffs": w.U16(0); break;
+                case "Stats": w.Stats(null).U32(0).U8(0).U8(0); break;
                 // BaseEvents: no data.
             }
         }

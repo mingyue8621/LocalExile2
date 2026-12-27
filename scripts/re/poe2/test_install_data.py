@@ -15,6 +15,24 @@ import install_data  # noqa: E402
 
 
 class InstallDataTests(unittest.TestCase):
+    def test_shop_requires_the_bundle_catalogue_alongside_cosmetics_and_boxes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            (data / "poe2").mkdir()
+            for name in ("mtx", "mystery-boxes"):
+                (data / "poe2" / (name + ".json")).write_text('[{"id":"test"}]')
+            with self.assertRaises(FileNotFoundError):
+                install_data.validate(data, "mtx", 100)
+            (data / "poe2/mtx-bundles.json").write_text('[{"id":"bundle"}]')
+            self.assertEqual(["poe2/mtx.json", "poe2/mtx-bundles.json"], install_data.validate(data, "mtx", 100))
+            self.assertEqual(["poe2/mystery-boxes.json"], install_data.validate(data, "mystery_boxes", 100))
+            looks = data / "poe2/mtx-looks.json"
+            looks.write_text('{"slots":[{"id":9}],"looks":[]}')
+            with self.assertRaisesRegex(ValueError, "cosmetic slots or looks"):
+                install_data.validate(data, "mtx_looks", 100)
+            looks.write_text('{"slots":[{"id":9}],"looks":[{"hash":1}]}')
+            self.assertEqual(["poe2/mtx-looks.json"], install_data.validate(data, "mtx_looks", 100))
+
     def test_unreadable_object_identifies_the_asset_and_stops_staging(self):
         import monster_varieties
 

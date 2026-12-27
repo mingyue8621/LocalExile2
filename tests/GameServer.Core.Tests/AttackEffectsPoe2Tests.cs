@@ -81,11 +81,56 @@ public class AttackEffectsPoe2Tests(ITestOutputHelper output)
 
     static int Lost(InstanceSessionPoe2 session, int i, int life) => life - session.MonsterLife(i);
 
-    [Fact]
-    public void A_strike_chain_uses_each_parts_contact_and_finisher_damage_then_starts_over()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(10)]
+    public void Tempest_bell_waits_for_four_strikes_then_only_rings_on_contact_and_expires(int limit)
+    {
+        if (!GameServer.Core.Protocol.Poe2Build.Is100) return;
+        var gem = Gem("TempestBellPlayer", ["Attack", "Melee", "Area", "IsTempestBell"], new(2200, 21),
+            Set("Bell", ["base_deal_no_damage"], ("active_skill_required_number_of_combo_stacks", 4),
+                ("base_skill_effect_duration", 6000), ("bell_hit_limit", limit), ("melee_conditional_step_distance", 21)),
+            Set("Impact", []), Set("Wave", [], ("bell_shockwave_cooldown_ms", 300)));
+        var level = gem.Levels[0];
+        var combat = level.Combat!;
+        gem = gem with { Levels = [level with { StatSetRows = [1, 2, 3],
+            Combat = combat with { Hits = [combat.Hits![0], new(-4600, 26)] } }] };
+        var session = InWorld(Club, gem, 5000, (201, 200), (212, 200));
+        var basic = session.PlayerSkills.First(s => s.Id != GemId && AttackPoe2.Of(s) is { Projectile: false });
+        byte[] Strike(uint id) => Convert.FromHexString($"01A500{basic.Id:X8}0400FF08{id:X8}000000C9000000C8");
+        for (int n = 0; n < 4; n++)
+        {
+            Assert.Empty(session.Handle(UseAt(1, 0), n));
+            session.Handle(Strike(session.MonsterId(0)), n);
+            session.Handle(Release, n);
+            Run(session, n, n + 0.99);
+        }
+        Assert.NotEmpty(session.Handle(UseAt(1, 0), 4));
+        session.Handle(Release, 4);
+        var packets = new List<byte[]>();
+        for (double at = 4; at < 5; at += 0.033) packets.AddRange(session.Tick(at));
+        var create = Assert.Single(packets, p => p is [2, 0xf7, ..]);
+        uint id = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(create.AsSpan(2));
+        Assert.Equal(122, Lost(session, 1, 5000));
+        Assert.Empty(session.Handle(UseAt(1, 0), 5));
+        Assert.NotEmpty(session.Handle(Strike(id), 5));
+        session.Handle(Release, 5);
+        packets.Clear();
+        for (double at = 5; at < 6; at += 0.033) packets.AddRange(session.Tick(at));
+        Assert.Equal(176, Lost(session, 1, 5000));
+        Assert.Equal(limit == 1, packets.Any(p => p.SequenceEqual(InstanceProtocolPoe2.RemoveObject(id))));
+        for (double at = 6; at < 11; at += 0.033) packets.AddRange(session.Tick(at));
+        Assert.Single(packets, p => p.SequenceEqual(InstanceProtocolPoe2.RemoveObject(id)));
+        Assert.Equal(176, Lost(session, 1, 5000));
+    }
+
+    [Theory]
+    [InlineData("statset_index_for_final_animation_combo_index")]
+    [InlineData("statset_index_for_third_animation_combo_index")]
+    public void A_strike_chain_uses_each_parts_contact_and_finisher_damage_then_starts_over(string selector)
     {
         var gem = Gem("Combo", ["Attack", "Melee", "Strike", "PerformsFinalStrike"], new(-4000, 0),
-            Set("Combo", [], ("statset_index_for_final_animation_combo_index", 1)), Set("Last", []));
+            Set("Combo", [], (selector, 1)), Set("Last", []));
         var level = gem.Levels[0];
         var combat = level.Combat!;
         gem = gem with { Levels = [level with { Combat = combat with

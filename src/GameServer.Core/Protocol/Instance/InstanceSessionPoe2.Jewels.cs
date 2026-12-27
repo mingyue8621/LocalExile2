@@ -11,7 +11,29 @@ public sealed partial class InstanceSessionPoe2
         var worn = EquipmentOf(click.InventoryId);
         var inventory = worn ?? (click.InventoryId == _mainInventory.InventoryId ? _mainInventory : null);
         if (inventory?.Find(click.ItemId) is not { } host
-            || !_itemTypesByHash.TryGetValue(host.Item.TypeHash, out var type) || !Poe2Items.IsBejewelled(type)) return null;
+            || !_itemTypesByHash.TryGetValue(host.Item.TypeHash, out var type)) return null;
+        if (!Poe2Items.IsBejewelled(type))
+        {
+            if (!click.Place || click.InherentSkill != byte.MaxValue || _cursor.Items.FirstOrDefault() is not { } stack
+                || !_itemTypesByHash.TryGetValue(stack.Item.TypeHash, out var rune) || rune.Socketable is null) return null;
+            if (click.Socket >= host.Item.Sockets.Count || host.Item.HasUnresolvedSocket || !host.Item.Identified
+                || host.Item.Foresight != 0 || Poe2ItemProperties.SocketedStats(rune, type).Count == 0) return [];
+            var selected = host.Item.Sockets[(int)click.Socket];
+            if (!selected.IsEmpty || selected.Colour != Poe2Crafting.AugmentSocketColour) return [];
+            // Use the same crafting restrictions as right-click, restricted to the clicked socket.
+            var context = new Poe2Crafting.Context(_modTable, _random)
+                { Data = CraftingData, TypeOf = id => _itemTypes.GetValueOrDefault(id) };
+            var result = Poe2Crafting.Apply(rune.Id, host.Item with { Sockets = [selected] }, type, context);
+            if (result?.Item.Sockets is not [var filled] || filled.Gem?.TypeHash != rune.Hash) return [];
+            var updated = host.Item.Sockets.ToArray();
+            updated[(int)click.Socket] = filled;
+            var spent = _cursor.Take(stack.Id, 1)!;
+            var replaced = inventory.Replace(host.Id, host.Item with { Sockets = updated })!;
+            ItemsChanged();
+            if (worn is null) return [spent, replaced];
+            ForgetCombatStats();
+            return [spent, replaced, .. EquipmentChanged()];
+        }
         if (click.Socket >= host.Item.Sockets.Count) return [];
 
         int index = (int)click.Socket;

@@ -115,6 +115,54 @@ public class AttackSkillsPoe2Tests
             InstanceGemsPoe2.HandOf([new(Poe2StartingSkills.PunchId, 0, 0, Poe2StartingSkills.MainHandStats(Warrior, Bow))]).Source);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Attack_in_place_starts_at_the_player_even_when_aimed_beyond_reach(bool targeted)
+    {
+        var gem = Gem(802, "StaticSlam", ["Attack", "Melee", "Slam", "AttackInPlace"], [5],
+            new(0, 0, [new(0, 6)]));
+        var s = InWorld(Club, gem, 100, (203, 200), (232, 200));
+        var start = s.Handle(targeted ? UseOn(GemId, s.MonsterId(1), 232, 200) : UseAt(GemId, 32, 0), 0);
+        Assert.Equal(1, start.First()[14] & InstanceSkillsPoe2.InPlaceFlag);
+        s.Handle(Release, 0.1);
+        s.Tick(0.4);
+        Assert.Equal((200, 200), s.Walk.Cell(0.4));
+        Assert.InRange(s.MonsterLife(0), 90, 94);
+        Assert.Equal(100, s.MonsterLife(1));
+    }
+
+    [Fact]
+    public void Cascade_releases_at_contact_then_reaches_the_final_rectangle_with_its_own_multiplier()
+    {
+        var empty = new Dictionary<string, int>();
+        var combat = new Poe2Gems.Combat(0, 0, [new(-6000, 6)], Sets:
+            [new(0, empty, new Dictionary<string, (int, int)>(), empty, -6000),
+             new(1, empty, new Dictionary<string, (int, int)>(), empty, 2000)]);
+        var gem = Gem(801, "CascadeTest", ["Attack", "Melee", "Area"], [5], combat);
+        gem = gem with { Effect = gem.Effect with { Sets = [
+            new("wave", [], new Dictionary<string, int> { ["upheaval_number_of_spikes"] = 8,
+                ["cascade_attack_starting_distance_offset"] = 6, ["cascade_attack_base_total_distance"] = 48,
+                ["cascade_attack_ease_in_exponent_%"] = 125, ["cascade_attack_radius_per_stage_+1_per_100"] = 30 }),
+            new("burst", [], new Dictionary<string, int> { ["glacial_cascade_attack_final_spike_rect_length"] = 20,
+                ["active_skill_base_area_of_effect_radius"] = 3 })] } };
+        var session = InWorld(Weapon("Club", 5, 10, 10, 1000, 13), gem, 100,
+            (205, 200), (224, 200), (251, 200), (251, 208));
+        session.Handle(UseAt(GemId, 10, 0), 0);
+        session.Handle(Release, 0.1);
+        session.Tick(0.49);
+        Assert.Equal(100, session.MonsterLife(0));
+        session.Tick(0.51);
+        Assert.Equal(96, session.MonsterLife(0));
+        Assert.Equal(100, session.MonsterLife(1));
+        session.Tick(0.95);
+        Assert.True(session.MonsterLife(1) < 100);
+        Assert.Equal(100, session.MonsterLife(2));
+        session.Tick(1.01);
+        Assert.Equal(88, session.MonsterLife(2));
+        Assert.Equal(100, session.MonsterLife(3));
+    }
+
     [Fact]
     public void Boneshatter_strikes_its_target_at_the_contact_of_its_slower_swing()
     {

@@ -117,10 +117,18 @@ public sealed class Poe2WireIds
     }
 
     /// <summary>A copy of an outgoing buffer with its id as the client knows it. A buffer made of several messages of
-    /// <paramref name="each"/> bytes gets every one's id rewritten.</summary>
+    /// <paramref name="each"/> bytes gets every one's id rewritten. Inventory registrations can also carry a key.</summary>
     public byte[] ToWire(ReadOnlySpan<byte> message, int each = 0)
     {
         byte[] wire = message.ToArray();
+        if (each == InstanceInventoriesPoe2.AddInventoryLength && message.Length >= 2
+            && BinaryPrimitives.ReadUInt16BigEndian(message) == InstanceInventoriesPoe2.AddInventoryId)
+        {
+            ushort id = ToWire(InstanceInventoriesPoe2.AddInventoryId);
+            for (int at = 0; at < message.Length; at += InstanceInventoriesPoe2.RegistrationLength(message[at..]))
+                BinaryPrimitives.WriteUInt16BigEndian(wire.AsSpan(at), id);
+            return wire;
+        }
         int step = each > 0 ? each : Math.Max(wire.Length, 2);
         for (int at = 0; at + 2 <= wire.Length; at += step)
             BinaryPrimitives.WriteUInt16BigEndian(wire.AsSpan(at), ToWire(BinaryPrimitives.ReadUInt16BigEndian(wire.AsSpan(at))));

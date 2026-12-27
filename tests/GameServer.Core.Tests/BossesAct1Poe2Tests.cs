@@ -161,6 +161,60 @@ public class BossesAct1Poe2Tests
 
     static readonly string[] BossBase = ["boss_life_bar", "disable_life_bar", "first_aggro", "dead", "bb_visible", "bb_collidable"];
 
+    [Theory]
+    [InlineData("G1_8", "boss.arm", Act1BossScripts.Draven)]
+    [InlineData("G1_9", "boss_02.arm", Act1BossScripts.Asinia)]
+    public void Tomb_return_is_created_only_after_the_guard_dies(string area, string room, string guard)
+    {
+        var exits = Poe2Areas.Exits(Poe2Areas.ById(area)!,
+            [new(AreaTransitionObjectPoe2.MetadataPath, null, room, 260, 200, 0),
+             new(AreaTransitionObjectPoe2.MetadataPath, null, "entrance.arm", 100, 200, 0)], [],
+            new Dictionary<string, int> { [room] = 2, ["entrance.arm"] = 1 });
+        Assert.Equal(guard, exits[0].GuardedBy);
+        Assert.Equal((108, 200), Poe2Areas.Arrival(Poe2Areas.ById("G1_7")!.Hash, exits, [], null));
+        var boss = Monster("Metadata/Monsters/Hags/UrchinHagBoss", 237, BossBase, 220, 50) with { VarietyId = guard };
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 50000, Skills: WarriorSkills),
+            exits: exits, monsters: [boss]) { BossTable = Table };
+        byte[] Door(int i) => InstanceProtocolPoe2.CreateObject(session.ExitId(i),
+            InstanceEntities.ObjectTypeHash(exits[i].TypePath), exits[i].Blob());
+        var scene = session.Handle(AreaGenerated, 0);
+        Assert.Contains(scene, b => b.SequenceEqual(Door(1)));
+        Assert.DoesNotContain(scene, b => b.SequenceEqual(Door(0)));
+        Run(session, 0, 2);
+        Assert.DoesNotContain(Damage(session, 0, 500, 2.1), b => b.SequenceEqual(Door(0)));
+        Run(session, 2.2, 5);
+        Assert.Single(Damage(session, 0, 500, 5.1), b => b.SequenceEqual(Door(0)));
+        Assert.Equal(0, session.MonsterLife(0));
+    }
+
+    [Fact]
+    public void Cemetery_exit_uses_the_world_transition_and_stays_open_after_a_saved_kill()
+    {
+        const string room = "Rooms/Unique/arena.arm";
+        var area = Poe2Areas.ById("G1_7")!;
+        var hunting = Poe2Areas.ById("G1_11")!;
+        var entrance = new Poe2Areas.PlacedObject(AreaTransitionObjectPoe2.MetadataPath, null, room, 260, 200, 0);
+        var local = entrance with { X = 100 };
+        var objects = Poe2Areas.WithHeights([local, entrance], [
+            entrance with { Transition = "entrance3" }, local with { Transition = "teleport1disabled-Arena" }]);
+        var exits = Poe2Areas.Exits(area, objects, []);
+        var exit = Assert.Single(exits);
+        Assert.Equal((260, 200, hunting.Hash), (exit.GridX, exit.GridY, exit.DestinationHash16));
+        Assert.Equal(Act1BossScripts.Lachlann, exit.GuardedBy);
+        Assert.NotNull(Poe2Areas.Arrival(hunting.Hash, exits, objects, null));
+        var boss = Monster("Metadata/Monsters/Hags/UrchinHagBoss", 237, BossBase, 220, 50)
+            with { VarietyId = Act1BossScripts.Lachlann };
+        InstanceSessionPoe2 Session(string[] flags) => new(new PlayerObjectPoe2(200, 200, 50000, Skills: WarriorSkills),
+            exits: exits, monsters: [boss], questFlags: flags) { BossTable = Table };
+        var first = Session([]);
+        var door = InstanceProtocolPoe2.CreateObject(first.ExitId(0), InstanceEntities.ObjectTypeHash(exit.TypePath), exit.Blob());
+        Assert.DoesNotContain(first.Handle(AreaGenerated, 0), p => p.SequenceEqual(door));
+        Run(first, 0, 5);
+        Assert.Single(Damage(first, 0, 500, 5.1), p => p.SequenceEqual(door));
+        var again = Session(["BitterGuyDestroyed"]);
+        Assert.Single(again.Handle(AreaGenerated, 0), p => p.SequenceEqual(door));
+    }
+
     // ---- Kills remembered in an area instance --------------------------------------------------------------------------
 
     // The Red Vale names the Rust King three times, Freythorn both forms of the King in the Mists, "two" two bosses.

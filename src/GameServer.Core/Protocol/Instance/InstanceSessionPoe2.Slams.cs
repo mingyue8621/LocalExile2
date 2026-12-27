@@ -168,6 +168,8 @@ public sealed partial class InstanceSessionPoe2
         _areaHits.RemoveAll(a => a.At <= now);
         foreach (var hit in landed)
         {
+            if (_bell is not null && hit.Maximum > 0)
+                foreach (var m in StrikeBell(hit.Centre, hit.Radius, now)) yield return m;
             foreach (var m in BreakChestsIn(hit.Centre, hit.Radius)) yield return m;
             for (int i = 0; i < _monsters.Count; i++)
             {

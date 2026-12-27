@@ -495,6 +495,9 @@ public sealed partial class InstanceSessionPoe2
         flags.AddRange(LaterBossKillFlags(i));   // wave 103: the Act 2/3 quests' kill flags
         if (flags.Count > 0) foreach (var m in SetQuestFlags(flags)) yield return m;
         OnBossKilled?.Invoke(_monsters[i].Placement ?? _monsters[i].VarietyId);
+        for (int j = 0; j < _exits.Count; j++)
+            if (_exits[j].GuardedBy == _monsters[i].VarietyId && !ExitGuarded(_exits[j]))
+                yield return CreateExit(j);
         FinishFirstForm(i);
         if (b.Script.OnDeath is { } onDeath) foreach (var m in onDeath(ctx, now)) yield return m;
         if (b.Script.NextVariety is { } nextVariety) foreach (var m in ctx.HandOver(now, nextVariety)) yield return m;

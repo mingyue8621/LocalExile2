@@ -241,7 +241,7 @@ code ID because its wire ID already means something else on the older client.
 | `0xf1` | `0xf1` | MoveStashTab | u8 route, u8 kind, u16 tab, u16 folder | `0x142102fb0` | 13 | Handled (stash folders) |
 | `0xf2` | `0xf2` | - | writer: `2 1 1 2` | `0x1402ac600` |  | Not handled (catalogued, not seen live) |
 | `0xf3` | `0xf3` | - | writer: `2 1 1 c141d08330` | `0x142103110` |  | Not handled (catalogued, not seen live) |
-| `0xf4` | `0xf4` | - | writer: `2 1 1 2 1 1 1 c140140ee0 c140152c00 c141046060 c140152c00 c140191210 c141046060 c140152c00 c140140ec0 c14010c060 c142c26cc0` | `0x1402a0750` (+1) |  | Not handled (catalogued, not seen live) |
+| `0xf4` | `0xf4` | SetStashAffinities | 1.0 wire `0x102`, route, kind, u16 tab, count, pairs of affinity ID and enabled byte | `0x1402a0750` (+1) | Single changes observed for Gems and Socketables | Purchased personal tabs, persisted with tab settings |
 | `0xf8` | `0xf8` | AtlasTraverse | u8 route, i32 x, i32 y: a node's Location (the Traverse button of the Atlas panel's popup; 1.0 wire `0x106`) | `0x140c07300` (+1) |  | Refused (WORLD-10: read with Game_POE2_ENDGAME=1, a chat line, nothing opened or spent) |
 | `0xf9` | `0xf9` | - | writer: `2 1 1` | `0x1404ef5b0` |  | Not handled (catalogued, not seen live) |
 | `0xfa` | `0xfa` | - | writer: `2 1 4 4` | `0x140642760` |  | Not handled (catalogued, not seen live) |
@@ -572,6 +572,16 @@ server stuns the player through `0x1cd` with `Game_POE2_STUN=1`, and monsters st
 (`0x141eac700` compares the ascendancy nodes with `+0x2d8`, which it fills); its class byte (+0xae → tree +0x2b8) holds
 the Characters row in bits 0–4 and the Ascendancy ClassNo in bits 5–7 (`0x141eafea0` / `0x141eb5d30` →
 `0x142611000`). The server sends the ascendancy bits and points with `Game_POE2_ASCENDANCY=1`.
+
+On area entry a character with saved allocations gets one tree message including attribute
+choices immediately before enter-area (code ID `0x23`). Empty trees retain the post-skill-bar
+order. Check a returning character for the unallocated-tree warning and retained nodes on login.
+
+On a socket put, a held rune targets the specified empty augment socket on a worn or bag
+item. The server checks the socketable effects and crafting rules before consuming one.
+Right-click currency use still selects the first empty socket. Equipping a shield in an empty
+active off hand while using a two-handed weapon returns that weapon to the cursor on drag or the bag
+on quick equip. A full destination rejects the swap before either item moves.
 
 `0x98` (open a panel; dispatcher `0x142120660`) kinds decoded in wave 106: **`0x47`** the Salvage Bench window (case
 `0x142121b61`, listeners at local player `+0x3b50`, {first u32, first u32 ≠ 0}; sent with the bench object, behind

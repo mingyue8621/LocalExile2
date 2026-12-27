@@ -224,13 +224,19 @@ def level_sets(stat_sets, stat_ids, gesspl, set_ids, set_rows):
     return out
 
 
-def gem_sets(stat_sets, stat_ids, set_ids):
+def gem_sets(stat_sets, stat_ids, set_ids, effect):
     """The effect's stat sets' constant part (K0): Id, implicit stat flags and constant stats, in record order."""
     out = []
     for s in set_ids:
         st = stat_sets[s]
         out.append({"id": st["Id"], "flags": [stat_ids[k] for k in st["ImplicitStats"] or []],
                     "stats": {stat_ids[k]: v for k, v in zip(st["ConstantStats"] or [], st["ConstantStatsValues"] or [])}})
+    # The action reads these variations from the skill record. An explicit
+    # stat set value wins over the default on GrantedEffects, as for monsters.
+    for column, name in (("SkillID", "skill_behaviour_variation"), ("_22", "skill_art_variation"),
+                         ("_23", "damage_hit_effect_index")):
+        if effect.get(column):
+            out[0]["stats"].setdefault(name, effect[column])
     return out
 
 
@@ -365,7 +371,7 @@ def main():
                                   "castMs": e["CastTime"] or 0,
                                   "types": [skill_types[t] for t in (skill and skill["ActiveSkillTypes"]) or []],
                                   "weapon": skill and skill["WeaponRequirements"],
-                                  "sets": gem_sets(stat_sets, stat_ids, [e["StatSet"], *(e["AdditionalStatSets"] or [])])},
+                                  "sets": gem_sets(stat_sets, stat_ids, [e["StatSet"], *(e["AdditionalStatSets"] or [])], e)},
                        **attack_skill(e, skill, gepl_rows[levels[0][1]], skill_types, requirements)[1],
                        "tier": g["CraftingLevel"],
                        "levels": levels})

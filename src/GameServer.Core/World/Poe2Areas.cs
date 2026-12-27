@@ -36,6 +36,17 @@ public static class Poe2Areas
         _ => configured,
     };
 
+    // The Riverbank intro and the manor's linked floors keep their vetted layouts.
+    public static bool FreshLayout(ushort hash) =>
+        Act1.Any(a => a.Hash == hash && !a.Town && a.Id is not ("G1_1" or "G1_15"));
+
+    // Zero delegates to the configured seed. Use a second verified layout only
+    // for ordinary Act 1 areas. The mausoleum fails to assemble with seed 2.
+    public static uint RefreshSeed(ushort hash, uint previous) =>
+        previous == 1 && Act1.Any(a => a.Hash == hash && !a.Town)
+            ? hash == 0x918a ? 3u : 2u
+            : 0;
+
     public static readonly Area[] Act1 =
     [
         new("G1_town", 0x3f70, 15, ["G1_1", "G1_2", "G1_2", "G1_2", "G2_1"], Town: true),
@@ -110,6 +121,7 @@ public static class Poe2Areas
     {
         ["G1_town"] = [("lumbermill_transition", "G1_1"), ("generic_cylinder", "G1_2")],
         ["G1_2"] = [("lumbermill_exterior", "G1_town"), ("mud_entrance", "G1_3"), ("exit_woods", "G1_4")],
+        ["G1_7"] = [("entrance_mausoleum_", "G1_8"), ("entrance_tomb_", "G1_9")],
         // The Grelwood (capture of 2026-11-29): its exit rooms are named after where they lead; without them the server
         // knew no exit and placed an arriving player off the walkable ground (live 2026-11-29). The boss room's two
         // transitions (bossman_01.arm) are left out.
@@ -138,18 +150,23 @@ public static class Poe2Areas
     /// for none or unknown (a capture does not record it: <see cref="WithHeights"/>); <paramref name="Placement"/> tells
     /// a boss from the others of its variety in the area (<see cref="Poe2Bosses.Place"/>), null for everything else.</summary>
     public sealed record PlacedObject(string Type, string? Model, string? Room, int X, int Y, float Rotation, float? Height = null,
-        string? Placement = null);
+        string? Placement = null)
+    {
+        public string? Transition { get; init; }
+    }
 
     /// <summary>The objects with the fixed heights of <paramref name="generated"/> (the level generated at the same seed):
     /// each object takes the height of the generated one of its type at its cell. A walk-map capture records no height,
     /// but the room line has one (the Grelwood's Hooded One in the Tree of Souls, 192 units up the trunk).</summary>
     public static IReadOnlyList<PlacedObject> WithHeights(IReadOnlyList<PlacedObject> objects, IReadOnlyList<PlacedObject> generated)
     {
-        var heights = new Dictionary<(string, int, int), float>();
+        // Captures also omit the per-object transition label, which may differ within one room.
+        var lines = new Dictionary<(string, int, int), PlacedObject>();
         foreach (var g in generated)
-            if (g.Height is float z) heights.TryAdd((g.Type, g.X, g.Y), z);
-        if (heights.Count == 0) return objects;
-        return [.. objects.Select(o => o.Height is null && heights.TryGetValue((o.Type, o.X, o.Y), out float z) ? o with { Height = z } : o)];
+            if (g.Height is not null || g.Transition is not null) lines.TryAdd((g.Type, g.X, g.Y), g);
+        if (lines.Count == 0) return objects;
+        return [.. objects.Select(o => lines.TryGetValue((o.Type, o.X, o.Y), out var line)
+            ? o with { Height = o.Height ?? line.Height, Transition = o.Transition ?? line.Transition } : o)];
     }
 
     /// <summary>The objects followed by the level's tile NPCs (the story glyphs a tile's .tmd places,
@@ -209,7 +226,11 @@ public static class Poe2Areas
         {
             if (inArea.Any(e => e.X == o.X && e.Y == o.Y && e.Room == o.Room)) continue;
             string where = $"{o.Model?.Split('/')[^1]} at ({o.X}, {o.Y}) in {o.Room?.Split('/')[^1]}";
-            string? destination = Rule(rules, o);
+            // The cemetery arena contains two identical cylinders. Only entrance3 is a world exit.
+            // The other is a disabled local teleport and must never inherit a room destination.
+            bool arena = area.Id == "G1_7" && string.Equals(o.Room?.Split('/')[^1], "arena.arm", StringComparison.OrdinalIgnoreCase);
+            if (arena && o.Transition?.StartsWith("teleport", StringComparison.Ordinal) == true) continue;
+            string? destination = arena && o.Transition == "entrance3" ? area.Connections[2] : Rule(rules, o);
             if (destination is null && o.Room is not null && entrances is not null && entrances.TryGetValue(o.Room, out int k))
             {
                 if (k < 1 || k > area.Connections.Length) { notes.Add($"{where}: entrance{k}, but the area has {area.Connections.Length} connections; not created"); continue; }
@@ -225,8 +246,12 @@ public static class Poe2Areas
             if (destination is null) { notes.Add($"{where}: no destination known, not created"); continue; }
             if (ById(destination) is not { } to) { notes.Add($"{where}: {destination} is not served, not created"); continue; }
             // The client reads an exit's index only in some areas (AreaTransitionObjectPoe2.Index): in the town, not in Clearfell.
+            string? guard = area.Id == "G1_7" && destination == "G1_11" ? Act1BossScripts.Lachlann
+                : destination == "G1_7" && o.Room?.Split('/').Last().StartsWith("boss", StringComparison.OrdinalIgnoreCase) == true
+                ? area.Id switch { "G1_8" => Act1BossScripts.Draven, "G1_9" => Act1BossScripts.Asinia, _ => null }
+                : null;
             exits.Add(new AreaTransitionObjectPoe2(o.X, o.Y, to.Hash, Index: area.Town ? exits.Count : null, Rotation: o.Rotation,
-                Model: o.Model));
+                Model: o.Model) { GuardedBy = guard });
         }
         // The client's exit index stays the one it had among all the ways out, the unused ones included.
         foreach (var ((areaId, destination), (x, y)) in MainExit)
@@ -253,7 +278,7 @@ public static class Poe2Areas
     public static (int X, int Y)? Arrival(ushort cameFrom, IReadOnlyList<AreaTransitionObjectPoe2> exits,
         IReadOnlyList<PlacedObject> objects, Func<int, int, bool>? walkable)
     {
-        if (exits.FirstOrDefault(e => e.DestinationHash16 == cameFrom) is not { } back) return null;
+        if (exits.FirstOrDefault(e => e.DestinationHash16 == cameFrom && e.GuardedBy is null or Act1BossScripts.Lachlann) is not { } back) return null;
         var marker = objects.Where(o => o.Type == ArrivalType && Chebyshev(o.X, o.Y, back) <= ArrivalMarkerReach)
             .MinBy(o => Chebyshev(o.X, o.Y, back));
         return marker is not null && (walkable is null || walkable(marker.X, marker.Y)) ? (marker.X, marker.Y) : Near(back.GridX, back.GridY, walkable);

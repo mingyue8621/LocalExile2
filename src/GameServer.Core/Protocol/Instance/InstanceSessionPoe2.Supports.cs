@@ -43,6 +43,8 @@ public sealed partial class InstanceSessionPoe2
             if ((skill.Id == source) != consume) continue;
             int required = ComboStat(skill, InstanceGemsPoe2.ComboRequiredStat);
             if (required <= 0) continue;
+            if (!consume && GemAttackOf(skill.Id) is { } gem && gem.Gem.Is("IsTempestBell")
+                && !AttacksPoe2.WeaponAllows(gem.Gem, AttackPoe2.WieldableOf(skill))) continue;
             int current = ComboStat(skill, InstanceGemsPoe2.ComboCurrentStat);
             int next = consume ? 0 : Math.Min(required, current + 1);
             if (next == current) continue;

@@ -37,7 +37,7 @@ public sealed record SavedStashFolder(string Name, IReadOnlyList<int> Tabs);
 /// <summary>A PoE2 stash tab bought in the shop (wave 57): its StashType row, its name and its colour (the u32 the tab
 /// settings send, C→S 0xee; 0 the default). Its index is 4 + its place in the account's list; its items are in
 /// <see cref="Account.Poe2Stash"/> under inventory id 0x800 + that index.</summary>
-public sealed record SavedStashTab(byte Type, string Name, uint Colour = 0);
+public sealed record SavedStashTab(byte Type, string Name, uint Colour = 0, uint Affinities = 0);
 
 /// <summary>PoE1's classes are Characters.dat IntegerIds (0 to 6); PoE2's own six classes follow them (Poe2Classes maps
 /// both to PoE2's Characters.datc64 rows).</summary>
