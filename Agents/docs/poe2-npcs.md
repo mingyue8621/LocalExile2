@@ -502,3 +502,17 @@ cell even when the object is visible. Allow the last reachable point up to one
 TalkReach from the nominal stop. Reject more distant misses. During interruption,
 apply the elapsed part of the approach before resolving the next click. Check both
 closing a conversation and redirecting before its arrival tick.
+
+### Grim Tangle summon point
+
+Regenerate quest-objects.json with quest_objects.py for the active profile.
+The summon point next to the G1_6 waypoint has Preload and needs a baseEvents
+object even when its serialisationStartFlag is null. An absent object signals
+an old export and the placement pass skips the point. The ally has her own
+start flag. Preserve it and the checks in Poe2QuestObjects.CanSummon.
+
+With TreeOfSoulsMentorReleased and UnaHoodedOneInjuredGoToGrimTangle set,
+verify initial_hide is 0 and the point appears before Una. Click to summon,
+wait for the portal exit and select her quest option. Continue the dialogue.
+The song sets UnaGrimTangleOpenRoots and the delayed GrimTangleRootsUnblocked
+opens the passage after eight seconds. Re-entry should preserve the result.
