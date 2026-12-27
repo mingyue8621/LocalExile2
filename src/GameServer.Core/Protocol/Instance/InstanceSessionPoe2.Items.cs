@@ -127,8 +127,9 @@ public sealed partial class InstanceSessionPoe2
         if (from.Find(move.ItemId) is not { } entry) return [];
         if (from == _mainInventory && EquipmentRowOf(into.InventoryId) is byte row)
         {
-            if (!entry.Item.Identified || _itemTypesByHash.GetValueOrDefault(entry.Item.TypeHash) is not { } type || !CanWear(type, row)
+            if (!entry.Item.Identified || _itemTypesByHash.GetValueOrDefault(entry.Item.TypeHash) is not { } type
                 || entry.Width > into.Width || entry.Height > into.Height) return [];
+            if (!CanWear(type, row)) return SwapShield(from, entry, type, row);
             var worn = into.Items.FirstOrDefault();
             if (worn is not null && !from.CanHold(entry, (worn.Width, worn.Height))) return [];
             var messages = new List<byte[]> { from.Remove(entry.Id)! };
@@ -147,6 +148,27 @@ public sealed partial class InstanceSessionPoe2
         var removed = from.Remove(entry.Id)!;
         ItemsChanged();
         return [removed, added, .. EquipmentChanged()];
+    }
+
+    // A shield replaces a two-handed weapon in the same set. Return the weapon to the
+    // cursor for drag-and-drop, or to the bag for quick equip. Check room before removing either.
+    private IReadOnlyList<byte[]> SwapShield(Poe2Inventory from, Poe2Inventory.Entry entry, Poe2Items.ItemType type, byte row)
+    {
+        if (row != Poe2Equipment.OffRow(_weaponSet)
+            || type.ClassName is not ("Shield" or "TowerShield" or "CrestShield" or "Targe" or "Buckler")
+            || entry.Item.StackSize != 1) return [];
+        var off = Equipment[row];
+        byte mainRow = Poe2Equipment.MainRow(_weaponSet);
+        var main = Equipment[mainRow];
+        if (off.Items.Count != 0 || entry.Width > off.Width || entry.Height > off.Height
+            || WornType(mainRow) is not { } weapon || Poe2Equipment.KindOf(weapon) != Poe2Equipment.Kind.TwoHandWeapon
+            || main.Items.FirstOrDefault() is not { } old || !from.CanHold(entry, (old.Width, old.Height))) return [];
+        var removeShield = from.Remove(entry.Id)!;
+        var removeWeapon = main.Remove(old.Id)!;
+        var returnWeapon = from.Add(old.Item, old.Width, old.Height, 1)!;
+        var equip = off.Restore(entry.Item, entry.Width, entry.Height, 0, 0)!;
+        ItemsChanged();
+        return [removeShield, removeWeapon, returnWeapon, equip, .. EquipmentChanged()];
     }
 
     // How many of a stack a pick up takes: C→S 0x99's count (1 … the stack; 0 or none: all of it), at most one stack of
@@ -178,8 +200,11 @@ public sealed partial class InstanceSessionPoe2
         // there (wave 40).
         byte? wornRow = EquipmentRowOf(into.InventoryId);
         bool worn = wornRow is not null;
-        if (wornRow is byte row && (!held.Item.Identified || _itemTypesByHash.GetValueOrDefault(held.Item.TypeHash) is not { } wear || !CanWear(wear, row)))
-            return [];
+        if (wornRow is byte row)
+        {
+            if (!held.Item.Identified || _itemTypesByHash.GetValueOrDefault(held.Item.TypeHash) is not { } wear) return [];
+            if (!CanWear(wear, row)) return SwapShield(_cursor, held, wear, row);
+        }
         if (worn) place = place with { X = 0, Y = 0, One = false };
         // The flask bar (wave 92): a life flask at x 0, a mana flask at x 1, charms in the open charm cells.
         if (into == _flasks && (!held.Item.Identified || !FlaskBarAccepts(_itemTypesByHash.GetValueOrDefault(held.Item.TypeHash), place.X, place.Y))) return [];

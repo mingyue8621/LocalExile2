@@ -573,6 +573,16 @@ server stuns the player through `0x1cd` with `Game_POE2_STUN=1`, and monsters st
 the Characters row in bits 0–4 and the Ascendancy ClassNo in bits 5–7 (`0x141eafea0` / `0x141eb5d30` →
 `0x142611000`). The server sends the ascendancy bits and points with `Game_POE2_ASCENDANCY=1`.
 
+On area entry a character with saved allocations gets one tree message including attribute
+choices immediately before enter-area (code ID `0x23`). Empty trees retain the post-skill-bar
+order. Check a returning character for the unallocated-tree warning and retained nodes on login.
+
+On a socket put, a held rune targets the specified empty augment socket on a worn or bag
+item. The server checks the socketable effects and crafting rules before consuming one.
+Right-click currency use still selects the first empty socket. Equipping a shield in an empty
+active off hand while using a two-handed weapon returns that weapon to the cursor on drag or the bag
+on quick equip. A full destination rejects the swap before either item moves.
+
 `0x98` (open a panel; dispatcher `0x142120660`) kinds decoded in wave 106: **`0x47`** the Salvage Bench window (case
 `0x142121b61`, listeners at local player `+0x3b50`, {first u32, first u32 ≠ 0}; sent with the bench object, behind
 `Game_POE2_BENCHES=1`), **`0x3e`** the Reforging Bench (ThreeToOne) panel (case `0x1421217c3`, listeners `+0x4fd0`;

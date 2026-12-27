@@ -346,8 +346,10 @@ level 12 Witch with Echo and two Rubies in the main hand.
 | Save, restart the servers, log in again | Supports in sockets 3 and 5, both Rubies in the sword | Loaded from the save |
 | Take Efficiency I out after that | In the backpack | `0x3d`, one support in the record |
 
-On the same client a Rusted Cuirass with an empty augment socket showed no ring with code 3 or 4, and a rune could not
-be placed. What that socket needs is not known yet.
+The 1.0 socket UI selects SoulCoresSocketEmpty for code 3. The rune replacement check also
+tests for 3. Crafting and save restoration use this code (wire byte 6 empty, 7 occupied).
+The saved array still contains only item hashes. An earlier Rusted Cuirass trial showed no
+ring with either 3 or 4, so verify the actual click as well as the bytes on a returning character.
 
 ## Mouse movement
 

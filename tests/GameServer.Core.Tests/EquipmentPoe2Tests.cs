@@ -36,11 +36,16 @@ public class EquipmentPoe2Tests
     // An item-types.json from before wave 40 had no class for jewellery and quivers: the folder says what they are.
     static readonly Poe2Items.ItemType Quiver = new("Metadata/Items/Quivers/FourQuiver1", 2700, "Broadhead Quiver", 0x51515151,
         2, 3, 1, 777, ["Base", "Mods", "Sockets"]);
+    // A Warstaff (quarterstaff): ItemClasses 58, ItemStances 5 (Staff), Wieldable 16 (Two Hand Mace class of the item-types).
+    static readonly Poe2Items.ItemType Quarterstaff = new("Metadata/Items/Weapons/TwoHandWeapons/Staves/FourQuarterstaff2", 3200,
+        "Long Quarterstaff", 3280832155, 2, 4, 1, 59742,
+        ["Base", "LocalStats", "Mods", "AttributeRequirements", "Wieldable", "Weapon", "Quality", "Sockets"],
+        ItemClass: 58, Stance: 5, Weapon: new(9, 16, 769, 13, 500), Wieldable: 16, ClassName: "Warstaff");
     static readonly Poe2Items.ItemType Ring = new("Metadata/Items/Rings/FourRing1", 2583, "Iron Ring", 3693964635, 1, 1, 1, 36880,
         ["Base", "LocalStats", "Mods", "Sockets"]);
 
     static readonly IReadOnlyDictionary<string, Poe2Items.ItemType> Types =
-        new[] { WoodenClub, Hammer, Cuirass, Circlet, Shield, Bow, Quiver, Ring }.ToDictionary(t => t.Id);
+        new[] { WoodenClub, Hammer, Cuirass, Circlet, Shield, Bow, Quiver, Ring, Quarterstaff }.ToDictionary(t => t.Id);
 
     static readonly Poe2Classes.Row Warrior = Poe2Classes.Of(CharacterClass.Warrior);
 
@@ -391,6 +396,24 @@ public class EquipmentPoe2Tests
         Assert.Empty(session.Handle([.. request, 0, 0, 0, 0], 1));
         Assert.Equal(before, session.SavedItems);
         return false;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WearingShieldReturnsQuarterstaffToSource(bool quick)
+    {
+        var s = InWorld([Saved(Weapon1, Quarterstaff), Saved(Main, Shield)]);
+        var id = IdOf(s, Shield);
+        if (quick) s.Handle(QuickEquip(Main, id, Offhand1), 0);
+        else
+        {
+            s.Handle(PickUp(Main, id), 0);
+            s.Handle(Place(Offhand1), 0);
+        }
+        Assert.Empty(s.Weapon1);
+        Assert.Equal(Shield.Hash, s.Worn[Poe2Equipment.Offhand1Row].Single().Item.TypeHash);
+        Assert.Equal(Quarterstaff.Hash, quick ? s.MainInventory.Single().Item.TypeHash : s.Held!.Item.TypeHash);
     }
 
     [Fact]

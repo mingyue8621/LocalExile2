@@ -1113,9 +1113,9 @@ public sealed partial class InstanceSessionPoe2
     }
 
     /// <summary>The local player (0x24), the player object (0x2f7), its inventories (0xdf), the starting weapon in
-    /// them and the socketed gems (0xde), enter area (0x23) and the
+    /// them and the socketed gems (0xde), saved allocations (0x3a), enter area (0x23) and the
     /// frame length (0x2f5), in the order the client accepted live, and the skills the skill bar offers (0x66); then the
-    /// passive tree (0x3a) and gold (0x2db), the area's exits, its monsters after their types (0x21), its NPCs and other
+    /// empty tree if unallocated and gold (0x2db), the area's exits, its monsters after their types (0x21), its NPCs and other
     /// server objects, and the character's quest flags (0x2f9) and waypoints (0x5a).</summary>
     public IReadOnlyList<byte[]> EnterWorld() =>
     [
@@ -1129,13 +1129,15 @@ public sealed partial class InstanceSessionPoe2
         .. FlaskMessages(),
         .. GemMessages(),
         .. StashMessages(),
+        // Restore choices with their nodes before area entry can inspect the player's tree.
+        .. (_passives.Count > 0 ? new[] { PassivesMessage() } : Array.Empty<byte[]>()),
         InstanceProtocolPoe2.EnterArea(StashTabs(), TradeStashTabs(), PlayerId),
         InstanceProtocolPoe2.FrameLength(FrameMs),
         .. SkillBarMessages(),
         // With a weapon in hand, the Actor's weapon records again (0x324): the client resets them after the creation
         // blob, which greys the weapon's own attack (wave 28). The off hand's too (wave 39).
         .. EnterWeaponRecords(),
-        PassivesMessage(),
+        .. (_passives.Count == 0 ? new[] { PassivesMessage() } : Array.Empty<byte[]>()),
         GoldMessage(),
         .. _exits.Select((exit, i) => InstanceProtocolPoe2.CreateObject(ExitId(i),
             InstanceEntities.ObjectTypeHash(exit.TypePath), exit.Blob())),

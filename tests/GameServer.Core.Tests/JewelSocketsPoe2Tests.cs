@@ -36,6 +36,33 @@ public class JewelSocketsPoe2Tests
     static byte[] Put(uint inventory, uint id, uint socket) => Convert.FromHexString(GameServer.Core.Protocol.Poe2Build.Is100 ? $"003900{inventory:X8}{id:X8}{socket:X8}FF0000" : $"003800{inventory:X8}{id:X8}{socket:X8}00FF0000");
     static byte[] Take(uint inventory, uint id, uint socket) => Convert.FromHexString(GameServer.Core.Protocol.Poe2Build.Is100 ? $"003800{inventory:X8}{id:X8}{socket:X8}00FF0000" : $"003900{inventory:X8}{id:X8}{socket:X8}FF0000");
 
+    [Fact]
+    public void RestoredAugmentSocketAdvertisesRuneTypeBeforeAnyClick()
+    {
+        var empty = Enter([new(Hand, 0, 0, Sword.Hash, 1, Craft: new(Sockets: [0]))]);
+        var full = Enter([new(Hand, 0, 0, Sword.Hash, 1, Craft: new(Sockets: [Rune.Hash]))]);
+        // Sockets is the final component. One socket, one link group, type 3, occupancy in bit 0.
+        Assert.EndsWith("240601", Convert.ToHexString(empty.Weapon1.Single().Item.Wire()));
+        var payload = full.Weapon1.Single().Item.Wire();
+        var nested = Assert.Single(full.Weapon1.Single().Item.Sockets).Gem!;
+        Assert.EndsWith("2407" + Convert.ToHexString(nested.Payload()) + "01", Convert.ToHexString(payload));
+    }
+
+    [Fact]
+    public void HeldRuneUsesOnlyTheClickedAugmentSocket()
+    {
+        var s = Enter([new(Hand, 0, 0, Sword.Hash, 1, Craft: new(Sockets: [0, 0])), new(Main, 0, 0, Rune.Hash, 2)]);
+        s.CraftingData = Poe2CraftingData.Empty;
+        s.Handle(Pick(Main, s.MainInventory.Single().Id), 0);
+        Assert.NotEmpty(s.Handle(Put(Hand, s.Weapon1.Single().Id, 1), 0));
+        Assert.Equal(1, s.Held!.Item.StackSize);
+        Assert.Empty(s.Handle(Put(Hand, s.Weapon1.Single().Id, 1), 0));
+        Assert.Equal(1, s.Held!.Item.StackSize);
+        var sockets = Enter(s.SavedItems).Weapon1.Single().Item.Sockets;
+        Assert.True(sockets[0].IsEmpty);
+        Assert.Equal(Rune.Hash, sockets[1].Gem!.TypeHash);
+    }
+
     [Theory]
     [InlineData("003E00000000030000000100000000FF7978", true)]
     [InlineData("003D0000000003000000010000000000FF7F7F", false)]
