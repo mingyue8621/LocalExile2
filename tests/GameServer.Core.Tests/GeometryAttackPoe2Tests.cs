@@ -5,18 +5,14 @@ using GameServer.Core.World;
 
 namespace GameServer.Core.Tests;
 
-// These suites change global serialization switches. Other tests read them while building monster skills.
-[CollectionDefinition(nameof(Poe2SkillRecordStats), DisableParallelization = true)]
-public sealed class SkillRecordSwitchesCollection { }
-
 /// <summary>
 /// GeometryAttack and GeometrySpell (PORTING-POE2.md, "GeometryAttack and GeometrySpell: the record and the shape";
 /// Steam build 26744644): a geometry skill's record carries its stat set and skill_behaviour_variation (the client's
 /// Geometry action finds its row by it, 0x141999054), and the server hits in the shape the client collects its targets in
 /// (Poe2GeometryAttack: 0x14199ead0 places it, 0x14199c890 collects).
 /// </summary>
-[Collection(nameof(Poe2SkillRecordStats))]
-public class GeometryAttackPoe2Tests
+[Collection(SharedState.Name)]
+public class GeometryAttackPoe2Tests : SharedState
 {
     // Client stat keys (Stats.datc64 row + 1), as the client's code passes them.
     static uint SkillBehaviourVariation => Poe2Build.Is101 ? 0x16e8u : Poe2Build.Is100 ? 0x16e7u : 0x1733u;
@@ -72,6 +68,31 @@ public class GeometryAttackPoe2Tests
         Assert.Equal(1009, AsMap(Poe2SkillRecordStats.For("geometry_projectiles_spell", null, ["base_is_projectile"], skillId: 1009))[SkillBehaviourVariation]);
     }
 
+    // The Burdened Wretch's slam, row 988: 68 cells long, 11 wide. Without the two stats the client draws it as long as the way from the
+    // action's start to its aim: filmed at (650, 1652) to (663, 1646), sqrt(13 x 13 + 6 x 6) = 14.3 cells. "Of Giants", 100 % more area:
+    // isqrt(200 x 100) = 141, so 41 % more radius; the sizes stay the row's and the client multiplies, 68 x 1.41 = 95.
+    [Fact]
+    public void A_geometry_record_carries_its_shapes_length_and_width()
+    {
+        var keys = Poe2SkillStatKeys.ByName;
+        uint length = keys["active_skill_base_area_of_effect_radius"], width = keys["active_skill_base_secondary_area_of_effect_radius"];
+        var slam = new GeometryAttackData(988, 3, 3, 2, 6, 100, 68, 11, 0, true, true, false, 0, [0, 0], 560, 66, false, false, 1);
+        IReadOnlyList<(uint Key, int Value)> Record(GeometryAttackData? shape) => Poe2SkillRecordStats.For("geometry_attack", null, ["is_area_damage"], skillId: 10012, shape: shape);
+        bool was = Poe2SkillRecordStats.GeometrySizes;
+        try
+        {
+            Poe2SkillRecordStats.GeometrySizes = false;
+            Assert.Equal([(SkillBehaviourVariation, 10012)], Record(slam));
+            Poe2SkillRecordStats.GeometrySizes = true;
+            Assert.Equal([(SkillBehaviourVariation, 10012), (length, 68), (width, 11)], Record(slam));
+            Assert.Equal([(SkillBehaviourVariation, 10012), (length, 68)], Record(slam with { Width = 0 }));   // a circle has no width
+            Assert.Equal([(SkillBehaviourVariation, 10012), (width, 11)], Record(slam with { Radius = 0 }));   // as long as the way to its aim
+            var giant = AsMap(Poe2SkillRecordStats.WithMonsterModifiers(Record(slam), projectiles: 0, area: 100)!);
+            Assert.Equal((41, 68, 11), (giant[TotalAreaRadius], giant[length], giant[width]));
+        }
+        finally { Poe2SkillRecordStats.GeometrySizes = was; }
+    }
+
     [Fact]
     public void The_geometry_switch_sends_nothing_and_leaves_the_projectiles()
     {
@@ -124,6 +145,20 @@ public class GeometryAttackPoe2Tests
         Assert.Equal((130, 100), Poe2GeometryAttack.Place(Circle(15, origin: 4), (100, 100), (130, 100), (30, 0))!.Centre);
         // One step, at the contact.
         Assert.Equal([(0.0, ((double, double)?)null)], Poe2GeometryAttack.Steps(cast));
+    }
+
+    [Fact]
+    public void A_shape_waits_after_the_contact_and_grows_in_steps_of_33_ms_when_its_row_names_none()
+    {
+        List<double> At(GeometryAttackData g, double speed = 1) =>
+            [.. Poe2GeometryAttack.Steps(Poe2GeometryAttack.Place(g, (100, 100), (130, 100), (30, 0))!, speed).Select(s => Math.Round(s.Seconds, 6))];
+        Assert.Equal([1.5], At(Circle(15) with { DelayMs = 1500 }));                                    // Lumerius' donuts
+        Assert.Equal([1.066, 1.099, 1.132], At(Circle(15) with { DelayMs = 1033, ExpandMs = 99, StepMs = 33 }));
+        Assert.Equal([0.033, 0.066, 0.099, 0.1], At(Circle(15) with { ExpandMs = 100 }));               // no step in the row
+        Assert.Equal([1.8], At(Circle(15) with { ExpandMs = 1800, StepMs = 1800 }));                    // one step: at its end
+        Assert.Equal([0.0], At(Circle(15) with { ExpandMs = 10, DelayMs = 10 }));                       // at most 10 ms is none
+        Assert.Equal([0.5], At(Circle(15) with { DelayMs = 1000, FollowsSpeed = true }, speed: 2));
+        Assert.Equal([1.0], At(Circle(15) with { DelayMs = 1000 }, speed: 2));
     }
 
     [Fact]
@@ -184,11 +219,14 @@ public class GeometryAttackPoe2Tests
         var scaled = Circle(10) with { SizeScales = true };
         Assert.True(Poe2GeometryAttack.Contains(Poe2GeometryAttack.Place(scaled, (0, 0), (10, 0), (10, 0), actorScale: 1.5)!, (18, 0), Player));
         Assert.False(Poe2GeometryAttack.Contains(Poe2GeometryAttack.Place(scaled, (0, 0), (10, 0), (10, 0))!, (18, 0), Player));
-        // +0xf8 / +0xfc turned by the facing's angle a (Positioned +0x44c, whose facing vector is (cos a, −sin a),
-        // 0x14016d130): (cos a·f8 − sin a·fc, cos a·fc + sin a·f8), as 0x14199ecb2 does it.
+        // +0xf8 / +0xfc turned by the facing's angle a: (cos a·f8 − sin a·fc, cos a·fc + sin a·f8), 0x141c34b52 of build
+        // 27491293, whose facing vector is (sin a, −cos a), 0x14018cc10. So −fc is ahead of the caster and f8 beside it.
         var offset = Circle(5) with { Offset = [10, 0] };
-        Assert.Equal((10, 0), Poe2GeometryAttack.Place(offset, (0, 0), (30, 0), (30, 0))!.Centre);
-        Assert.Equal((0, -10), Poe2GeometryAttack.Place(offset, (0, 0), (0, 30), (0, 30))!.Centre);
+        Assert.Equal((0, 10), Poe2GeometryAttack.Place(offset, (0, 0), (30, 0), (30, 0))!.Centre);
+        Assert.Equal((-10, 0), Poe2GeometryAttack.Place(offset, (0, 0), (0, 30), (0, 30))!.Centre);
+        var ahead = Circle(5) with { Offset = [0, -20] };
+        Assert.Equal((20, 0), Poe2GeometryAttack.Place(ahead, (0, 0), (30, 0), (30, 0))!.Centre);
+        Assert.Equal((0, 20), Poe2GeometryAttack.Place(ahead, (0, 0), (0, 30), (0, 30))!.Centre);
         // Point 6: the caster plus its facing × +0x41 cells.
         Assert.Equal((0, 9), Poe2GeometryAttack.Place(Circle(5, origin: 6) with { Ahead = 9 }, (0, 0), (0, 30), (0, 30))!.Centre);
     }
@@ -255,7 +293,7 @@ public class GeometryAttackPoe2Tests
         ]}
         """;
 
-    static int BossSlamHurt(int bossX)
+    static int BossSlamHurt(int bossX, List<string>? told = null)
     {
         const string id = "Metadata/Monsters/BitterGuy/BitterGuyBoss";
         var table = Poe2Bosses.Parse(BossJson);
@@ -267,12 +305,30 @@ public class GeometryAttackPoe2Tests
             variety, level, attack);
         var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 5000,
             Skills: Poe2StartingSkills.For(Poe2Classes.Of(CharacterClass.Warrior))), monsters: [boss], random: new Random(1)) { BossTable = table };
+        if (told is not null) session.MonsterTrace = told.Add;
         // The script's circle: 5 cells round the target. The skill's own shape decides.
         var slam = BossMovePoe2.Circle("BitterGuySlam", radiusCells: 5, delaySeconds: 0.5, cooldown: 10, maxCells: 60);
         session.OverrideBoss(id, new BossScriptPoe2 { Phases = [new BossPhasePoe2("one") { Moves = [slam] }] });
         session.Handle(AreaGenerated, -InstanceSessionPoe2.ArrivalSeconds);
-        for (double t = 0; t <= 1.5 + 1e-9; t += 0.05) session.Tick(t);
+        // (From where he uses it is not asked here: a boss that never walks begins one only within his hand's reach.)
+        bool was = Poe2GeometryAttack.StartDistance;
+        Poe2GeometryAttack.StartDistance = false;
+        try { for (double t = 0; t <= 1.5 + 1e-9; t += 0.05) session.Tick(t); }
+        finally { Poe2GeometryAttack.StartDistance = was; }
         return 5000 - session.PlayerLife;
+    }
+
+    [Theory]
+    [InlineData(215, "her=200,200 inside=1 result=hit")]
+    [InlineData(225, "her=200,200 inside=0 result=out")]
+    public void The_lab_is_told_of_a_boss_shape_whether_it_takes_the_player_or_not(int bossX, string result)
+    {
+        var told = new List<string>();
+        BossSlamHurt(bossX, told);
+        var line = told.First(l => l.StartsWith("blow ", StringComparison.Ordinal));
+        Assert.Contains($" BitterGuySlam seq=", line);
+        Assert.Contains($" kind=shape at={bossX},200 shape=circle r=16 ", line);
+        Assert.EndsWith(result, line);
     }
 
     [Fact]
@@ -320,5 +376,75 @@ public class GeometryAttackPoe2Tests
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
             if (File.Exists(Path.Combine(d.FullName, "GameServer.slnx"))) return d.FullName;
         return Directory.GetCurrentDirectory();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(6)]
+    public void A_ring_takes_a_body_by_its_nearest_edge(int body)
+    {
+        var ring = new GeometryAttackData(1, Shape: 4, Origin: 2, From: 13, To: 13, Ahead: 0, Radius: 30, Width: 15, Arc: 0,
+            AreaScales: true, LengthScales: true, SizeScales: false);
+        var cast = Poe2GeometryAttack.Place(ring, (100, 100), (120, 100), (20, 0))!;
+        for (int from = 0; from < 45; from++)
+            Assert.Equal((from, from >= 15 - body && from <= 30 + body), (from, Poe2GeometryAttack.Contains(cast, (100 + from, 100), body)));
+    }
+
+    [Fact]
+    public void A_narrow_sector_is_the_same_on_both_sides_of_its_axis_in_every_direction()
+    {
+        var narrow = Swipe with { Arc = 40 };
+        (int X, int Y)[] ways = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        bool[,] first = new bool[61, 61];
+        for (int w = 0; w < 4; w++)
+        {
+            var (fx, fy) = ways[w];
+            var cast = Poe2GeometryAttack.Place(narrow, (500, 500), (500 + 20 * fx, 500 + 20 * fy), (20 * fx, 20 * fy))!;
+            for (int along = -30; along <= 30; along++)
+                for (int side = -30; side <= 30; side++)
+                {
+                    bool In(int a, int b) => Poe2GeometryAttack.Contains(cast, (500 + a * fx - b * fy, 500 + a * fy + b * fx), 0);
+                    bool hit = In(along, side);
+                    if (w == 0) first[along + 30, side + 30] = hit;
+                    Assert.Equal((w, along, side, first[along + 30, side + 30]), (w, along, side, hit));
+                    if (Math.Abs(along * Math.Tan(20 * Math.PI / 180) - Math.Abs(side)) > 0.75) Assert.Equal((along, side, hit), (along, side, In(along, -side)));
+                    if (along < -3) Assert.False(hit);
+                }
+        }
+        Assert.True(first[50, 30] && first[50, 35] && first[50, 25] && !first[50, 45] && !first[50, 15]);
+    }
+
+    [Fact]
+    public void A_diagonal_rectangle_ends_square_and_a_longer_one_is_no_wider()
+    {
+        // Along (3, 4) / 5: 50 cells long, 10 wide, for a body of no size.
+        foreach (int length in new[] { 50, 90 })
+        {
+            var cast = Poe2GeometryAttack.Place(Wave with { Radius = length, Width = 10 }, (300, 300), (330, 340), (30, 40))!;
+            int inside = 0;
+            for (int x = 180; x <= 420; x++)
+                for (int y = 180; y <= 420; y++)
+                {
+                    double along = ((x - 300) * 3 + (y - 300) * 4) / 5.0, side = Math.Abs((y - 300) * 3 - (x - 300) * 4) / 5.0;
+                    bool hit = Poe2GeometryAttack.Contains(cast, (x, y), 0);
+                    if (along is > 1.5 && along < length - 1.5 && side < 3.5) { inside++; Assert.True(hit, $"{length}: ({x}, {y}) along {along} side {side}"); }
+                    if (along < -1.5 || along > length + 1.5 || side > 6.5) Assert.False(hit, $"{length}: ({x}, {y}) along {along} side {side}");
+                }
+            Assert.True(inside > 6 * (length - 5));
+        }
+    }
+
+    [Fact]
+    public void An_actors_scale_widens_the_shape_and_leaves_its_offset()
+    {
+        foreach (bool scales in new[] { false, true })
+            foreach (int scale in new[] { 1, 2 })
+                foreach (int way in new[] { 1, -1 })
+                {
+                    var c = Poe2GeometryAttack.Place(Circle(10) with { Offset = [10, -20], SizeScales = scales }, (100, 100), (100 + 30 * way, 100), (30 * way, 0), actorScale: scale)!;
+                    Assert.Equal((100 + 20 * way, 100 + 10 * way), c.Centre);         // 20 ahead and 10 aside, turned with the facing
+                    Assert.Equal(scales ? 10 * scale : 10, c.Radius);
+                }
     }
 }

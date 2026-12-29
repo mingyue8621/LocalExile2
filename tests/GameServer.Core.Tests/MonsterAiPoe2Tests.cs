@@ -103,8 +103,8 @@ public class MonsterAiPoe2Tests
         // 30 cells away, reach 9: it stops 8 cells from the player, 22 cells at 7 cells/s; it walks west from its cell.
         Assert.Equal(InstanceMovementPoe2.DirectionMoveEcho(Zombie, -180, 0, 230, 200), chase.Single());
         Assert.Equal((219, 200), session.MonsterCell(0, 11.0 / 7));
-        // Still walking to the same place: the move again from where the estimate is (a correction for the client).
-        Assert.Equal(InstanceMovementPoe2.DirectionMoveEcho(Zombie, -180, 0, 223, 200), session.Tick(1).Single());
+        // Still walking to the same place: the move again from where the estimate is (a correction for the client; 15 cells are left, 163 × 0.092).
+        Assert.Equal(InstanceMovementPoe2.DirectionMoveEcho(Zombie, -163, 0, 223, 200), session.Tick(1).Single());
         Assert.Empty(session.Tick(1.1));   // not before the next correction is due
     }
 
@@ -157,6 +157,22 @@ public class MonsterAiPoe2Tests
         Assert.Equal(Swing(205, 2), SwingAtPlayer(session.Tick(5)));
     }
 
+    // The checkpoint's own rule: the area is as it was entered, so the zombie that chased the player is not beside it.
+    [Fact]
+    public void Resurrect_at_checkpoint_sends_a_living_monster_back_to_its_place()
+    {
+        var session = InWorld(230, damage: 60);
+        double t = 0;
+        while (session.PlayerLife > 0 && t < 20) session.Tick(t += .1);
+        Assert.Equal(0, session.PlayerLife);
+        Assert.NotEqual((230, 200), session.MonsterCell(0, t));
+
+        var revive = session.Handle(Convert.FromHexString("006C0000"), t + 1);
+
+        Assert.Contains(revive, m => m.SequenceEqual(InstanceMovementPoe2.Teleport(Zombie, 230, 200)));
+        Assert.Equal((230, 200), session.MonsterCell(0, t + 1.5));
+    }
+
     [Fact]
     public void Monsters_wait_for_the_client_to_load_and_while_it_is_paused()
     {
@@ -173,15 +189,93 @@ public class MonsterAiPoe2Tests
     [Fact]
     public void A_hit_from_the_player_provokes_a_monster_beyond_its_aggro_range()
     {
-        var session = InWorld(210, aggro: 5);
-        var punch = Convert.FromHexString("01A500000001020400FF08000010010000" + "00D2" + "000000C8");
+        var session = InWorld(230, aggro: 5);
+        var punch = Convert.FromHexString("01A500000001020400FF08000010010000" + "00E6" + "000000C8");
 
         Assert.Empty(session.Tick(0));
         session.Handle(punch, 0.1);
         session.Handle(InstanceCombatPoe2Tests.Release, 0.1);   // the client lets go at once
         var chase = session.Tick(0.3);
 
-        // The player's estimate is still at its start (the approach is placed at the hit): it walks 2 cells to reach.
-        Assert.Equal(InstanceMovementPoe2.DirectionMoveEcho(Zombie, -180, 0, 210, 200), chase.Single());
+        // The player is on his way to it, still out of its reach.
+        Assert.InRange(session.Walk.Cell(0.3).X, 205, 210);
+        Assert.Equal(InstanceMovementPoe2.DirectionMoveEcho(Zombie, -163, 0, 230, 200), chase.Single());
+    }
+
+    static byte[] WalkTo(int dx) => Convert.FromHexString(dx > 0 ? "00630080B400000000" : dx < 0 ? "006300BF4C00000000" : "0063000000000000");
+
+    [Theory]
+    [InlineData(0.5, 6)]
+    [InlineData(0.99, 3)]
+    public void A_swing_paused_before_its_contact_hits_once_after_the_pause(double from, double pause)
+    {
+        List<double> Losses(bool paused)
+        {
+            var session = InWorld(205);
+            var lost = new List<double>();
+            int life = 58;
+            void At(double t) { if (session.PlayerLife < life) lost.Add(Math.Round(t, 2)); life = session.PlayerLife; }
+            for (int k = 0; k <= 40 * (3.5 + (paused ? pause : 0)); k++)
+            {
+                double t = k * 0.025;
+                if (paused && Math.Abs(t - from) < 0.0126) session.Handle(Convert.FromHexString("01FF0001"), t);
+                if (paused && Math.Abs(t - from - pause) < 0.0126) { session.Handle(Convert.FromHexString("01FF0000"), t); Assert.Empty(lost); }
+                session.Tick(t);
+                At(t);
+            }
+            return lost;
+        }
+        Assert.Equal([1, 3], Losses(false));
+        var held = Losses(true);
+        Assert.True(held.Count is 1 or 2, string.Join(' ', held));
+        Assert.All(held, t => Assert.True(t >= from + pause));
+        if (held.Count == 2) Assert.InRange(held[1] - held[0], 1.9, 2.1);                 // a swing of its own, not the same one again
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.1)]
+    public void Two_hits_across_the_last_of_the_energy_shield_overflow_once(double apart)
+    {
+        var session = InWorld(260, energyShield: 20);
+        var fixedHit = new Poe2Monsters.Attack(14, 14, 2000, 7, 21391, 26777);
+        WornStats.Call(session, "DamagePlayer", fixedHit, 0.1, -1, false);
+        Assert.Equal((6, 58), (session.PlayerEnergyShield, session.PlayerLife));
+        WornStats.Call(session, "DamagePlayer", fixedHit, 0.1 + apart, -1, false);
+        Assert.Equal((0, 50), (session.PlayerEnergyShield, session.PlayerLife));
+        WornStats.Call(session, "DamagePlayer", fixedHit, 0.1 + 2 * apart, -1, false);
+        Assert.Equal((0, 36), (session.PlayerEnergyShield, session.PlayerLife));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_monster_hit_from_afar_never_lets_go_and_an_untouched_one_waits_for_its_range(bool hit)
+    {
+        var skills = Poe2StartingSkills.For(Poe2Classes.Of(CharacterClass.Witch));
+        var variety = new Poe2Monsters.Variety("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", 1736, [.. MonsterObjectPoe2.BaseComponents], AttackSpeed: 2000, MaximumAttackDistance: 7, MovementSpeed: 7, MaxAgroRange: 20);
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 5800, Mana: 500, Skills: skills),
+            monsters: [new Poe2Monster(variety.Id, 1736, 2, new MonsterObjectPoe2(240, 200, 20000, MonsterObjectPoe2.BaseComponents), variety, null, new Poe2Monsters.Attack(1, 1, 2000, 7, 21391, 26777))], random: new Random(1));
+        session.Handle(AreaGenerated, -InstanceSessionPoe2.ArrivalSeconds);
+        if (hit)
+        {
+            session.Handle(Convert.FromHexString("01A500" + skills[0].Id.ToString("X8") + "0400FF08" + Zombie.ToString("X8") + 240.ToString("X8") + 200.ToString("X8")), 0);
+            session.Handle(InstanceCombatPoe2Tests.Release, 0.01);
+        }
+        double t = 0;
+        while (t < 1.5) session.Tick(t += 0.05);
+        Assert.Equal(hit, session.MonsterLife(0) < 20000);
+        // Whether the monster comes nearer within four seconds, longer than a swing, with the player so many cells west of it.
+        bool Chases(int away)
+        {
+            var from = session.MonsterCell(0, t);
+            session.Walk.Place(from.X - away, 200, t);
+            for (int k = 0; k < 80; k++) session.Tick(t += 0.05);
+            return session.MonsterCell(0, t).X < from.X - 5;
+        }
+        Assert.Equal(hit, Chases(40));
+        Assert.Equal([hit, hit, hit], new[] { 60, 300, 25 }.Select(Chases));      // no distance ends it, and the way back needs no second hit
+        Assert.True(Chases(19));                                                 // now the untouched one has seen the player too
+        Assert.Equal([true, true, true], new[] { 60, 300, 25 }.Select(Chases));  // and keeps on as well
     }
 }

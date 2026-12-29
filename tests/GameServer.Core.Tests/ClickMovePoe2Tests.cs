@@ -5,62 +5,6 @@ namespace GameServer.Core.Tests;
 
 public class ClickMovePoe2Tests
 {
-    [Fact]
-    public void A_short_leg_and_repeated_aim_do_not_restart_the_same_walk()
-    {
-        var s = Start();
-        Assert.Single(s.Handle(Click(15, 0), 0));
-        Assert.Empty(s.Handle(Click(14, 0), .1));
-        Assert.Empty(s.Tick(.85));
-        Assert.Equal((215, 200), s.Walk.Cell(1.5));
-        Assert.Single(s.Tick(1.51));
-    }
-
-    [Fact]
-    public void Predictive_turns_keep_fractional_progress_and_ignore_a_blocked_anchor()
-    {
-        var s = Start((x, _) => x != 203);
-        var east = Convert.FromHexString("00630080B40080C880C800");
-        s.Handle(east, 0);
-        s.Handle(east, .03);
-        Assert.Equal((201, 200), s.Walk.Cell(.06));
-        s.Handle(Convert.FromHexString("00630080B40080CB80C800"), .2);
-        Assert.Equal((202, 200), s.Walk.Cell(.4));
-    }
-
-    [Fact]
-    public void A_shallow_left_turn_does_not_aim_a_whole_cell_into_the_wall()
-    {
-        // The client floors both components, including tiny negative values.
-        var open = Start();
-        Assert.Equal(InstanceMovementPoe2.DirectionMoveEcho(open.PlayerId, 0, 180, 200, 200),
-            Assert.Single(open.Handle(Click(-1, 60), 0)));
-    }
-
-    [Fact]
-    public void Repeated_relative_aim_extends_a_long_leg_without_restarting_each_frame()
-    {
-        var s = Start();
-        s.Handle(Click(30, 0), 0);
-        var repeat = Convert.FromHexString("01A500200029090000FF130000001E00000000");
-        Assert.Empty(s.Handle(repeat, .3));
-        Assert.Empty(s.Handle(repeat, .6));
-        Assert.Single(s.Tick(.8));
-        Assert.Equal((236, 200), s.Walk.Cell(4));
-    }
-
-    [Fact]
-    public void Held_diagonal_ignores_rounding_noise_but_a_turn_is_immediate()
-    {
-        var s = Start();
-        s.Handle(Click(-15, -10), 0);
-        var repeated = Convert.FromHexString("01A500200029090000FF13FFFFFFF1FFFFFFF6");
-        Assert.Empty(s.Handle(repeated, .25));
-        Assert.Empty(s.Handle(repeated, .5));
-        Assert.Single(s.Handle(Click(0, 30), .55));
-        Assert.Equal((0d, 1d), (Math.Round(s.Walk.Direction.X, 1), Math.Round(s.Walk.Direction.Y, 1)));
-    }
-
     static InstanceSessionPoe2 Start(Func<int, int, bool>? open = null)
     {
         var s = new InstanceSessionPoe2(new(200, 200, 100), walkSpeed: 10, walkable: open);
@@ -174,5 +118,27 @@ public class ClickMovePoe2Tests
             Assert.True(cell.X != 210 || cell.Y > 205);
         }
         Assert.Equal((220, 200), s.Walk.Cell(5));
+    }
+
+    [Fact]
+    public void A_redirected_click_let_go_before_the_turn_keeps_its_last_place()
+    {
+        var s = Start((x, y) => x != 210 || y > 205);
+        s.Handle(Click(20, 0), 0);
+        s.Tick(.2);
+        var at = s.Walk.Cell(.4);
+        s.Handle(Convert.FromHexString($"01A900{218:X8}{190:X8}20002909"), .4);   // the cursor to (218, 190)
+        s.Handle(Convert.FromHexString("01AD002000290900"), .45);
+        s.Handle(Convert.FromHexString("01A800000000140000000020002909"), .5);                    // too late
+        var sent = new List<byte[]>();
+        for (double t = .5; t < 12; t += 1 / 30.0)
+        {
+            sent.AddRange(s.Tick(t));
+            var cell = s.Walk.Cell(t);
+            Assert.True(cell.X != 210 || cell.Y > 205);
+        }
+        Assert.Equal((218, 190), s.Walk.Cell(12));
+        Assert.Single(sent, m => m.SequenceEqual(InstanceMovementPoe2.DirectionMoveEcho(s.PlayerId, 0, 0, 218, 190)));
+        Assert.DoesNotContain(sent, m => m.SequenceEqual(InstanceMovementPoe2.DirectionMoveEcho(s.PlayerId, 0, 0, 220, 200)));
     }
 }

@@ -144,7 +144,7 @@ public class SkillCooldownsPoe2Tests
 
     // ---- In the session ----------------------------------------------------------------------------------------------
 
-    const uint GemId = InstanceGemsPoe2.FirstGemSkillId;
+    static readonly uint GemId = InstanceGemsPoe2.FirstGemSkillId;
 
     static Poe2Gems.Gem Gem(int cooldownMs = 0, int uses = 0, IReadOnlyDictionary<string, int>? stats = null) =>
         new("Metadata/Items/Gems/SkillGemTestCooldown", 600, "Test", 0x11112222, 36, 36, 3, Poe2Gems.SkillKind, 1, 0, 0, 100,
@@ -200,17 +200,17 @@ public class SkillCooldownsPoe2Tests
         Assert.NotEmpty(s.Handle(UseAt(GemId, 10, 0), 0));
         Assert.NotEmpty(s.Handle(UseAt(GemId, 10, 0), 0.7));
         Assert.Equal(0, s.SkillUsesLeft(GemId, 1.5));
-        Assert.NotEmpty(s.Handle(UseAt(GemId + 1, 10, 0), 1.5));
+        Assert.NotEmpty(s.Handle(UseAt(InstanceGemsPoe2.GemSkillId(1), 10, 0), 1.5));
         Assert.Equal(70, s.PlayerMana);
         s.Tick(1.8);
         Assert.Equal(0, s.SkillUsesLeft(GemId, 1.8));
         s.Tick(2.2);
         Assert.Equal(2, s.SkillUsesLeft(GemId, 2.2));
-        Assert.Equal(0, s.SkillUsesLeft(GemId + 1, 2.2));
+        Assert.Equal(0, s.SkillUsesLeft(InstanceGemsPoe2.GemSkillId(1), 2.2));
         Assert.NotEmpty(s.Handle(UseAt(GemId, 10, 0), 2.3));
-        Assert.Empty(s.Handle(UseAt(GemId + 1, 10, 0), 3.1));
+        Assert.Empty(s.Handle(UseAt(InstanceGemsPoe2.GemSkillId(1), 10, 0), 3.1));
         Assert.Equal(1, s.SkillUsesLeft(GemId, 3.1));
-        Assert.Equal(1, s.SkillUsesLeft(GemId + 1, 42));
+        Assert.Equal(1, s.SkillUsesLeft(InstanceGemsPoe2.GemSkillId(1), 42));
     }
 
     [Fact]
@@ -218,11 +218,11 @@ public class SkillCooldownsPoe2Tests
     {
         var s = WithTimeSnap(24);
         Assert.NotEmpty(s.Handle(UseAt(GemId, 10, 0), 0));
-        Assert.Empty(s.Handle(UseAt(GemId + 1, 10, 0), 1));
+        Assert.Empty(s.Handle(UseAt(InstanceGemsPoe2.GemSkillId(1), 10, 0), 1));
         Assert.Equal(19, s.PlayerMana);
         s.Tick(2);
         Assert.Equal(1, s.SkillUsesLeft(GemId, 2));
-        Assert.Equal(1, s.SkillUsesLeft(GemId + 1, 2));
+        Assert.Equal(1, s.SkillUsesLeft(InstanceGemsPoe2.GemSkillId(1), 2));
     }
 
     [Fact]
@@ -311,5 +311,62 @@ public class SkillCooldownsPoe2Tests
         Assert.Empty(SkillChargesPoe2.ConsumedBy(["lightning_strike_damage_+%_final_per_power_charge"], ["cannot_consume_power_frenzy_endurance_charges"]));
         Assert.Empty(SkillChargesPoe2.ConsumedBy([], ["elemental_power_elemental_damage_+%_final_per_power_charge"]));
         Assert.Equal(1, SkillChargesPoe2.ConsumedBy([], ["support_consume_power_charge_to_gain_curse_duration_+%_final"])[ChargeTypePoe2.Power]);
+    }
+
+    static byte[] Socket(bool put, uint inventory, uint item, uint socket) => Convert.FromHexString((put ? "003900" : "003800") + inventory.ToString("X8") + item.ToString("X8") + socket.ToString("X8") + (put ? "FF0000" : "00FF0000"));
+
+    static Poe2Gems.Gem SupportOf(params (string Stat, int Value)[] stats) => Recovery(0) with
+    {
+        SupportData = new Poe2Supports.Support(4100, "Recovery", "SupportRecoveryPlayer", 1, 1, [], [], [], false, false, [new Poe2Supports.SupportLevel(1, 100, stats.ToDictionary(s => s.Stat, s => s.Value))]),
+    };
+
+    static InstanceSessionPoe2 WithItems(Poe2Gems.Gem gem, Poe2Gems.Gem support, bool socketed, IEnumerable<int>? gems = null)
+    {
+        var table = new Poe2Gems([gem, support], []);
+        gems ??= socketed ? [Poe2Gems.Encode(600, 1, 0), Poe2Gems.EncodeSupport(4100, 1, 0, 0)] : [Poe2Gems.Encode(600, 1, 0)];
+        var player = new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 50, Mana: 400, ClassRow: 1, Skills: InstanceGemsPoe2.Skills(table, gems));
+        var types = new[] { gem, support }.ToDictionary(g => g.Id, g => new Poe2Items.ItemType(g.Id, g.Row, g.Name, g.Hash, 1, 1, 1, 9450, ["Base", "SkillGem", "Quality", "Sockets"]));
+        var session = new InstanceSessionPoe2(player, random: new Random(1), gems: gems, gemTable: table, itemTypes: types, items: socketed ? [] : [new SavedItem(1, 0, 0, support.Hash, 1)]);
+        session.Handle(AreaGenerated, 0);
+        session.OverrideSkill("test_cooldown", new SkillBehaviourPoe2((_, _) => []) { Held = false });
+        return session;
+    }
+
+    [Theory]
+    [InlineData(true, 2.0, 6.05)]      // the use of 2.05 runs at the plain rate
+    [InlineData(false, 4.0, 6.05)]     // the use of 4.05 runs with the support
+    public void A_running_cooldown_keeps_the_recovery_it_began_with(bool socketed, double ends, double next)
+    {
+        var s = WithItems(Gem(4000), SupportOf(("base_cooldown_speed_+%", 100)), socketed);
+        Assert.NotEmpty(s.Handle(UseAt(GemId, 10, 0), 0));
+        uint item = s.SkillSlots.Single().Id;
+        if (!socketed) s.Handle(Convert.FromHexString("002A0000000001" + s.MainInventory.Single().Id.ToString("X8") + "000000"), 1);
+        s.Handle(Socket(!socketed, 63, item, 0), 1);
+        Assert.Equal(socketed ? 1 : 2, s.Gems.Count);
+        Assert.Equal(ends, s.CooldownEnds(GemId));
+        Assert.Empty(s.Handle(UseAt(GemId, 10, 0), ends - 0.1));
+        Assert.NotEmpty(s.Handle(UseAt(GemId, 10, 0), ends + 0.05));
+        Assert.Equal(next, s.CooldownEnds(GemId)!.Value, 3);
+    }
+
+    [Fact]
+    public void A_support_that_keeps_the_charges_does_so_only_while_socketed()
+    {
+        var gem = Gem(stats: new Dictionary<string, int> { ["lightning_strike_damage_+%_final_per_power_charge"] = 10 });
+        var keep = SupportOf(("cannot_consume_power_frenzy_endurance_charges", 1));
+        (int Charges, int Consumed) Use(InstanceSessionPoe2 x, double t)
+        {
+            x.GainCharges(ChargeTypePoe2.Power, 3, t);
+            int before = x.Charges(ChargeTypePoe2.Power, t);
+            x.Handle(UseAt(GemId, 10, 0), t + 0.1);
+            x.Tick(t + 1);
+            return (x.Charges(ChargeTypePoe2.Power, t + 1), before - x.Charges(ChargeTypePoe2.Power, t + 1));
+        }
+        var s = WithItems(gem, keep, true);
+        Assert.Equal((3, 0), Use(s, 0));
+        s.Handle(Socket(false, 63, s.SkillSlots.Single().Id, 0), 2);
+        Assert.Equal((0, 3), Use(s, 3));
+        Assert.Equal((0, 3), Use(WithItems(gem, keep, false), 0));                    // never socketed
+        Assert.Equal((0, 3), Use(WithItems(gem, keep, false, s.Gems), 0));            // after coming back
     }
 }

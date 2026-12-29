@@ -60,6 +60,17 @@ public class PlayerCastTimePoe2Tests
         Assert.Empty(InstanceGemsPoe2.CastTimeStats(Spark.Effect with { Types = ["Spell", "Attack"] }, null, new SkillModifiers()));
     }
 
+    // The client logs "missing attack duration in config editor" and plays 1.0 s for a Command without it (lab, 2026-12-27).
+    [Fact]
+    public void A_command_carries_its_cast_time_too()
+    {
+        if (!Protocol.Poe2Build.Is100) return;
+        var command = Spark.Effect with { Types = ["CommandsMinions"], CastMs = 400 };
+        Assert.Equal([(InstanceGemsPoe2.VirtualBaseSpellCastTimeMsStat, 400)], InstanceGemsPoe2.CastTimeStats(command, null, new SkillModifiers()));
+        Assert.Equal(0.4, InstanceSessionPoe2.ActionSeconds(command, null, null), 6);
+        Assert.Empty(InstanceGemsPoe2.CastTimeStats(command with { Types = ["Warcry"] }, null, new SkillModifiers()));
+    }
+
     [Fact]
     public void The_main_hand_carries_its_total_base_attack_duration()
     {
@@ -86,22 +97,5 @@ public class PlayerCastTimePoe2Tests
         Assert.Equal(0.36027, at700.Contacts[0], 4);
         Assert.Equal("s|01", at1000!.Clip);
         Assert.Equal(0.425, at1000.Contacts[0], 4);
-    }
-
-    [Fact]
-    public void Hits_take_the_first_and_last_contacts_when_the_clip_has_more_contacts_than_hits()
-    {
-        // Rolling Slam: two hits against the rolling_slam clips' three contact events (355, 411, 921 ms of 1250 ms).
-        double[] slam = [0.355, 0.411, 0.921];
-
-        Assert.Equal(0.355, InstanceSessionPoe2.HitContact(slam, 0, 2)!.Value, 6);
-        Assert.Equal(0.921, InstanceSessionPoe2.HitContact(slam, 1, 2)!.Value, 6);
-        // One hit takes the first contact; a contact per hit is taken as is.
-        Assert.Equal(0.355, InstanceSessionPoe2.HitContact(slam, 0, 1)!.Value, 6);
-        Assert.Equal(0.411, InstanceSessionPoe2.HitContact(slam, 1, 3)!.Value, 6);
-        // Fewer contacts than hits (or none): the caller keeps the even shares of the action time.
-        Assert.Null(InstanceSessionPoe2.HitContact([0.355, 0.921], 0, 3));
-        Assert.Null(InstanceSessionPoe2.HitContact([], 0, 1));
-        Assert.Null(InstanceSessionPoe2.HitContact(null, 0, 1));
     }
 }

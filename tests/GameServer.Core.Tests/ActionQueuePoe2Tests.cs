@@ -15,7 +15,7 @@ public sealed class ActionQueuePoe2Tests
     static readonly byte[] Release = Convert.FromHexString("01AC00");
     static readonly IReadOnlyList<GrantedSkillPoe2> WitchSkills = Poe2StartingSkills.For(Poe2Classes.Of(CharacterClass.Witch));
     const string Witch = "Metadata/Characters/Int/IntFour";
-    const uint Spark = InstanceGemsPoe2.FirstGemSkillId, Bolt = InstanceGemsPoe2.FirstGemSkillId + 1, Dear = InstanceGemsPoe2.FirstGemSkillId + 2;
+    static readonly uint Spark = InstanceGemsPoe2.FirstGemSkillId, Bolt = InstanceGemsPoe2.GemSkillId(1), Dear = InstanceGemsPoe2.GemSkillId(2);
 
     static string ClipsJson(bool locks)
     {
@@ -101,6 +101,25 @@ public sealed class ActionQueuePoe2Tests
         var (old, why) = Poe2PlayerClips.Parse(ClipsJson(locks: false)).LockWindows(Witch, "SparkPlayer", null, null, 0.7);
         Assert.Null(old);
         Assert.Contains("written before", why);
+    }
+
+    [Theory]
+    [InlineData(false, -0.03, 0)]
+    [InlineData(true, -0.03, 0)]
+    [InlineData(false, 0.03, 1)]
+    [InlineData(true, 0.03, 1)]
+    public void A_stun_stops_the_shot_not_yet_released_and_no_other(bool heavy, double after, int left)
+    {
+        var (s, releases) = Caster();
+        (s.StunMessages, s.PlayerHeavyStunnableOverride) = (true, heavy);
+        s.Handle(Press(Spark, 10, 0), 0);
+        s.Handle(Release, .005);
+        Run(s, 0.01, SparkRelease + after - 0.001);
+        WornStats.Call(s, "DamagePlayer", new Poe2Monsters.Attack(45, 45, 2000, 7, 21391, 26777), SparkRelease + after, -1, true);
+        Assert.True(s.PlayerStunned(SparkRelease + after + 0.01));
+        Assert.Equal(heavy, s.PlayerHeavyStunned(SparkRelease + after + 0.01));
+        Run(s, SparkRelease + after, 4);
+        Assert.Equal(left, releases.Count);
     }
 
     [Fact]
@@ -221,9 +240,14 @@ public sealed class ActionQueuePoe2Tests
         var (s, releases) = Caster();
         s.Handle(Press(Spark, 10, 0), 0);
         s.Handle(Move(-180, 0), 0.3);                                      // west, against the east aim, in the lock
-        Run(s, 0.333, 1.0);
+        Run(s, 0.333, 0.64);
         Assert.Equal([Spark], releases.Select(r => r.Skill));
-        Assert.Equal((200, 200), s.Walk.Cell(0.6));                        // the walk waits for the cast's end
+        Assert.Equal((200, 200), s.Walk.Cell(0.64));                       // the walk waits
+        // The key is still held when the window is over (0.653 s; the cast lasts 0.7 s): the client asks again in every frame (0x1422210a0).
+        Run(s, 0.66, 0.69);
+        Assert.InRange(s.Walk.Cell(0.69).X, 197, 199);
+        Run(s, 0.7, 1.0);
+        Assert.Single(releases);
     }
 
     [Fact]
@@ -321,5 +345,51 @@ public sealed class ActionQueuePoe2Tests
         InstanceProtocol.CompactInt(w, 0);
         InstanceProtocol.CompactInt(w, 0);
         return w.U8(0).ToArray();
+    }
+
+    [Theory]
+    [InlineData(0, null, false)]
+    [InlineData(0, 100, true)]
+    [InlineData(5, null, true)]
+    [InlineData(2, null, false)]
+    public void A_waiting_cast_is_paid_when_it_starts(int left, int? restored, bool starts)
+    {
+        var (s, releases) = Caster();
+        s.Handle(Press(Spark, 10, 0), 0);
+        Assert.Empty(s.Handle(Press(Bolt, 10, 0), 0.4));
+        s.Handle(Release, 0.42);
+        Assert.Equal(95, s.PlayerMana);                                    // only the first is paid while the second waits
+        WornStats.Set(s, "_playerMana", left);
+        Run(s, 0.433, 0.6);
+        if (restored is { } r) WornStats.Set(s, "_playerMana", r);
+        int before = s.PlayerMana;
+        var at = Run(s, 0.633, 0.8);
+        Assert.Equal(starts ? 1 : 0, at.Count);
+        Assert.InRange(s.PlayerMana - before + (starts ? 5 : 0), 0, 1);      // and what the mana comes back by
+        for (double t = 0.833; t < 3; t += 0.033) Assert.Empty(Starts(s.Tick(t)));
+        Assert.Equal(starts ? [Spark, Bolt] : [Spark], releases.Select(x => x.Skill));
+    }
+
+    [Fact]
+    public void A_waiting_use_does_not_come_after_a_long_stun()
+    {
+        var (s, releases) = Caster();
+        (s.StunMessages, s.PlayerHeavyStunnableOverride) = (true, true);
+        s.Handle(Press(Spark, 10, 0), 0);
+        s.Handle(Release, .01);
+        Run(s, 0.033, 0.4);
+        Assert.Empty(s.Handle(Press(Bolt, 10, 0), 0.41));
+        s.Handle(Release, 0.42);
+        Assert.Equal(Bolt, s.QueuedSkillId);
+        WornStats.Call(s, "DamagePlayer", new Poe2Monsters.Attack(45, 45, 2000, 7, 21391, 26777), 0.45, -1, true);
+        Assert.True(s.PlayerHeavyStunned(1));
+        double free = 0.45;
+        for (; s.PlayerStunned(free); free += 0.05) Assert.Empty(Starts(s.Tick(free)));
+        Assert.True(free > 1.2);
+        int mana = s.PlayerMana;
+        for (double t = free; t < free + 3; t += 0.033) Assert.Empty(Starts(s.Tick(t)));
+        Assert.True(s.PlayerMana >= mana);
+        Assert.Equal([Spark], releases.Select(r => r.Skill));
+        Assert.Single(Starts(s.Handle(Press(Bolt, 10, 0), free + 3)));
     }
 }

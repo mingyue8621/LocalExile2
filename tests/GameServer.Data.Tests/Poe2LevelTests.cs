@@ -49,6 +49,21 @@ public class Poe2LevelTests
         Assert.Equal("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", Poe2Objects.Bare("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed@0"));
     }
 
+    [Fact]
+    public void Of_the_servers_own_league_only_the_admitted_types_are_created()
+    {
+        static string Of(string league) => $"version 3\nextends \"nothing\"\nBaseEvents\n{{\n\tserver_only = true\n\tleague_category = \"{league}\"\n}}\n";
+        string verisium = Poe2Objects.LeagueTypes.First();
+        var files = new Dictionary<string, string>
+        {
+            [verisium + ".ot"] = Of("Standard"), [verisium + "ForbiddenRites.ot"] = Of("ForbiddenRites"), ["Metadata/Other.ot"] = Of("Standard"),
+        };
+        Assert.False(Poe2Objects.IsServerType(verisium, files.GetValueOrDefault));
+        Assert.True(Poe2Objects.IsServerType(verisium, files.GetValueOrDefault, leagueObjects: true));
+        Assert.False(Poe2Objects.IsServerType(verisium + "ForbiddenRites", files.GetValueOrDefault, leagueObjects: true));
+        Assert.False(Poe2Objects.IsServerType("Metadata/Other", files.GetValueOrDefault, leagueObjects: true));
+    }
+
     static (string, IReadOnlyList<string>) Room(string path, params string[] descriptions) => (path, descriptions);
 
     [Fact]
@@ -152,20 +167,39 @@ public class Poe2LevelTests
         Assert.Equal((277, 203), (objects[0].CellX, objects[0].CellY));
         Assert.Equal((24, 46), (objects[1].CellX, objects[1].CellY));
         Assert.All(objects, o => Assert.True(AreaObjects.IsPoe2TileNpc(o.Type)));
+        Assert.Null(objects[0].Pose);       // upright: its quaternion is its angle
+        Assert.InRange(objects[1].Pose!.Tilt.X, 0.43f, 0.44f);
     }
 
     [Fact]
-    public void A_version_6_tmd_record_has_a_quaternion_and_a_flip_byte()
+    public void A_room_line_carries_its_tilt_size_and_mirroring()
     {
-        // Two records as in the Grimtangle's CvWW_01.tmd: x, y, z, (qx, qy, qz, qw), name, mesh, type, .ao offsets, a byte.
+        // Clearfell's "Notice of Criminality" (campsite_01.arm, version 36) in a room of one tile, and an upright line.
+        string key = "k 1 1 " + string.Join(' ', Enumerable.Repeat("0", 27));
+        var room = RoomFile.Parse("version 36\r\n0\r\n\"\"\r\n" + key + "\r\n-1\r\n" + key + "\r\n" +
+            "5 9 0 -2.21976 0.507858 0.53393 0.497902 0.457266 0 0 1 -41.71 0.5 \"a.ao\" \"Metadata/NPC/Four_Act1/ClearfellPosting3\" 0\r\n" +
+            "5 9 0 -1.30899 0 0 -0.608758 0.793356 0 0 0 1 \"b.ao\" \"Metadata/X\" 0\r\n" +
+            "5 9 0 0 0 0 0 1 1 0 0 1 \"c.ao\" \"Metadata/X\" 0\r\n");
+
+        Assert.Equal(3, room.Doodads.Count);
+        var notice = room.Doodads[0];
+        Assert.Equal((-41.71f, 0.5f, false), (notice.FixedHeight, notice.Pose!.Scale, notice.Pose.Mirror));
+        Assert.False(notice.Pose.Tilt.IsIdentity);
+        Assert.Null(room.Doodads[1].Pose);
+        Assert.Equal((1f, true, true), (room.Doodads[2].Pose!.Scale, room.Doodads[2].Pose!.Mirror, room.Doodads[2].Pose!.Tilt.IsIdentity));
+    }
+
+    [Fact]
+    public void A_version_6_tmd_record_has_three_turns_a_scale_and_a_flip_byte()
+    {
+        // Two records as in the Grimtangle's CvWW_01.tmd: x, y, z, three turns, the scale, name, mesh, type, .ao offsets, a byte.
         string table = "name\0mesh.sm\0Metadata/Type\0";
         var data = new List<byte> { 6 };
         data.AddRange(BitConverter.GetBytes(2u));
         void F(float f) => data.AddRange(BitConverter.GetBytes(f));
         void U(uint u) => data.AddRange(BitConverter.GetBytes(u));
         F(333); F(97); F(-203); F(0); F(0); F(0); F(1); U(0); U(5); U(13); U(uint.MaxValue); data.Add(0);
-        float half = MathF.PI / 4;
-        F(23); F(46); F(8); F(0); F(0); F(MathF.Sin(half)); F(MathF.Cos(half)); U(0); U(5); U(13); U(uint.MaxValue); data.Add(1);
+        F(23); F(46); F(8); F(0); F(0); F(MathF.PI / 2); F(1.5f); U(0); U(5); U(13); U(uint.MaxValue); data.Add(1);
         U((uint)table.Length);
         data.AddRange(Encoding.Unicode.GetBytes(table));
 
@@ -177,6 +211,55 @@ public class Poe2LevelTests
         Assert.False(objects[0].Mirror);
         Assert.Equal(MathF.PI / 2, objects[1].Angle, 4);
         Assert.True(objects[1].Mirror);
+        Assert.Equal((1f, 1.5f), (objects[0].Scale, objects[1].Scale));
         Assert.Equal((2, 4), (objects[1].CellX, objects[1].CellY));
+    }
+
+    [Fact]
+    public void One_entrance_description_ends_the_fallback_to_names_for_the_level()
+    {
+        Assert.Equal(["x/door.arm 2"], Poe2Level.FindEntrances([Room("x/entry.arm", "default"), Room("x/door.arm", "entrance2")]).Select(e => $"{e.Key} {e.Value.Index}"));
+        Assert.Equal(["x/entry.arm 1", "x/exit.arm 2"], Poe2Level.FindEntrances([Room("x/entry.arm", "default"), Room("x/door.arm"), Room("x/exit.arm")])
+            .Select(e => $"{e.Key} {e.Value.Index}").Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void A_league_parent_counts_through_a_type_without_a_category()
+    {
+        var types = new Dictionary<string, string>
+        {
+            ["P.ot"] = "version 3\nextends \"nothing\"\n\nBaseEvents\n{\n\tleague_category = \"Abyss\"\n}\n",
+            ["Middle.ot"] = "version 3\nextends \"P\"\n", ["Child.ot"] = "version 3\nextends \"Middle\"\n", ["Direct.ot"] = "version 3\nextends \"P\"\n",
+            ["Plain.ot"] = "version 3\nextends \"nothing\"\n", ["Sibling.ot"] = "version 3\nextends \"Plain\"\n",
+        };
+        Assert.Equal(["Abyss", "Abyss", null], new[] { "Child", "Direct", "Sibling" }.Select(t => Poe2Objects.LeagueCategory(types.GetValueOrDefault, t)));
+        Assert.Equal([false, false, true], new[] { "Child", "Direct", "Sibling" }.Select(t => Poe2Objects.IsServerType(t, types.GetValueOrDefault)));
+    }
+
+    [Fact]
+    public void Two_copies_swapped_are_the_same_and_only_a_shifted_one_is_missing()
+    {
+        Poe2PlacedObject[] captured = [Object("A", 1, 2), Object("A", 5, 6)];
+        var swapped = Poe2Objects.Compare([Object("A", 5, 6), Object("A", 1, 2)], captured);
+        Assert.Equal((2, 2, false, false), (swapped.Placed, swapped.Same, swapped.InOrder, swapped.Exact));
+        Assert.Empty(swapped.Missing);
+        var shifted = Poe2Objects.Compare([Object("A", 5, 7), Object("A", 1, 2)], captured);
+        Assert.Equal((1, 1), (shifted.Placed, shifted.Same));
+        Assert.Contains("A (5, 6)", Assert.Single(shifted.Missing));
+        Assert.Contains("A (5, 7)", Assert.Single(shifted.Extra));
+    }
+
+    [Theory]
+    [InlineData("deco glyph deco")]
+    [InlineData("glyph deco deco")]
+    [InlineData("deco deco")]
+    public void A_story_glyph_is_found_among_a_tiles_decorations(string order)
+    {
+        int y = 0;
+        string Line(string kind) => $"{(kind == "glyph" ? 277 : 24)} {(kind == "glyph" ? 203 : 40 + y++)} 0 -151.711 -1.30899 0 0 -0.608758 0.793356 0 1 \"Metadata/Terrain/a.ao\" \"\" \"Art/a.fmt\" "
+            + (kind == "glyph" ? "\"Metadata/NPC/Four_Act1/ClearfellPosting1\" 0" : "\"Metadata/Terrain/Doodads/Notice\" 0") + "\r\n";
+        byte[] data = [0xff, 0xfe, .. Encoding.Unicode.GetBytes("version 8\r\n" + string.Concat(order.Split(' ').Select(Line)))];
+        var npcs = TileObjectFile.Parse(data).Where(o => AreaObjects.IsPoe2TileNpc(o.Type)).Select(o => (o.Type, o.CellX, o.CellY));
+        Assert.Equal(order.Contains("glyph") ? [("Metadata/NPC/Four_Act1/ClearfellPosting1", 277, 203)] : [], npcs);
     }
 }

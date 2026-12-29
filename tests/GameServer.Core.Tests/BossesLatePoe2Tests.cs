@@ -4,7 +4,8 @@ namespace GameServer.Core.Tests;
 
 /// <summary>The bosses from Act 4 on (PORTING-POE2.md, wave 78): their numbers against poe2db's resolved values, their
 /// moves, lines and rewards, from the shape of data/poe2/bosses-late.json.</summary>
-public class BossesLatePoe2Tests
+[Collection(SharedState.Name)]
+public class BossesLatePoe2Tests : SharedState
 {
     // DefaultMonsterStats rows (data/poe2/default-monster-stats.json) of the levels used.
     static readonly Poe2Monsters.LevelStats L47 = new(47, 2101, 116.57, 6909, 533, 426, 666);
@@ -112,6 +113,20 @@ public class BossesLatePoe2Tests
     }
 
     [Fact]
+    public void The_area_is_that_of_the_stat_set_that_deals_the_damage()
+    {
+        // Adrienne's Vine Arrow: the arrow's set has an area of 8, the flower's, whose damage over time it is, 24.
+        var b = Poe2BossesLate.Parse("""
+            [{"id":"Rose","row":1,"name":"Rose","areas":[],"skills":[{"effect":"VineArrow","row":2,"skill":"vine_arrow","animation":"VineRain",
+              "cooldownMs":0,"uses":0,"sets":[
+              {"id":"Arrow","baseEffectiveness":1,"incrementalEffectiveness":0,"shape":{"active_skill_base_area_of_effect_radius":8}},
+              {"id":"Flower","baseEffectiveness":4.25,"incrementalEffectiveness":0.0175,"dotPerMinute":{"chaos":1},
+               "shape":{"active_skill_base_area_of_effect_radius":24}}]}]}]
+            """)["Rose"];
+        Assert.Equal(24 / Poe2BossesLate.RadiusUnitsPerCell, Assert.Single(Poe2BossesLate.Moves(b)).RadiusCells, 6);
+    }
+
+    [Fact]
     public void Lines_follow_their_move_and_the_fight_s_events()
     {
         var yama = Boss();
@@ -196,10 +211,10 @@ public class BossesLatePoe2Tests
     {
         var yama = Boss();
         var cloud = Poe2BossesLate.Moves(yama).Single(m => m.Effect == "GSYamaChaosCloud");
-        // The session's attack after the unique's −35 % and a 50 % damage scale: 394 × 0.325 ≈ 128 average.
-        var hit = Poe2BossesLate.SpellHit(cloud, yama, L47, (102, 154));
-        Assert.Equal((60, 89), hit);              // 183.6–275.5 × 128 / 394
-        Assert.Null(Poe2BossesLate.SpellHit(Poe2BossesLate.Moves(yama)[0], yama, L47, (102, 154)));
+        // The session's attack after the unique's −35 % : 394 × 0.65 ≈ 256 average, ± 20 %.
+        var hit = Poe2BossesLate.SpellHit(cloud, yama, L47, (205, 307));
+        Assert.Equal((119, 179), hit);            // 183.6–275.5 × 256 / 394
+        Assert.Null(Poe2BossesLate.SpellHit(Poe2BossesLate.Moves(yama)[0], yama, L47, (205, 307)));
     }
 
     [Fact]
@@ -212,6 +227,63 @@ public class BossesLatePoe2Tests
             Poe2BossesLate.MoveKind.AreaAttack, false, 0, 500, 1000, 10, 10, 1, false, [], null);
         Assert.Same(hit, Poe2BossesLate.TriggeredBy(relocate, [relocate, other, hit]));
         Assert.Null(Poe2BossesLate.TriggeredBy(MoveOf("EASSomethingElse"), [other, hit]));
+    }
+
+    /// <summary>A GeometryTrigger row names the skill it fires, which is a fact of the data and goes before any likeness of the ids: a part with a
+    /// shape of its own strikes, one that summons strikes nobody (Rootdredge's six calls had the hit of his exploding corpses). Needs data/poe2.</summary>
+    [Fact]
+    public void A_trigger_fires_the_part_its_row_names()
+    {
+        string data = Path.Combine(RepoRoot(), "data", "poe2");
+        if (!File.Exists(Path.Combine(data, "bosses.json")) || !File.Exists(Path.Combine(data, "bosses-late.json"))) return;
+        var table = Poe2Bosses.Load(Path.Combine(data, "bosses.json"));
+        var wrong = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var boss in Poe2BossesLate.Load(Path.Combine(data, "bosses-late.json")).Values)
+        {
+            var moves = Poe2BossesLate.Moves(boss);
+            foreach (var move in moves.Where(m => m.Skill.ActiveSkill == "geometry_trigger"))
+            {
+                var skills = table.Find(boss.Id)?.Skills ?? [];
+                if (skills.FirstOrDefault(s => s.Id == move.Effect)?.Trigger is not { HasPart: true } trigger || skills.FirstOrDefault(s => s.Id == trigger.EffectId) is not { } part) continue;
+                bool summons = part.Active.StartsWith("summon", StringComparison.Ordinal);
+                if (!summons && (part.Active is not ("geometry_attack" or "geometry_spell") || moves.All(m => m.Effect != part.Id))) continue;
+                if (Poe2BossesLate.TriggeredBy(move, moves)?.Effect is var fired && fired != (summons ? null : part.Id)) wrong.Add($"{move.Effect} fires {part.Id}, not {fired}");
+            }
+        }
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+    }
+
+    // An action of the King in the Mists beside the rest of his skills, with the events of its clip.
+    static Poe2BossesLate.Move? KingsPart(string effect, string active, params (string Name, int Ms)[] events)
+    {
+        Poe2BossesLate.Move Of(string id, string skill, string? animation, Dictionary<string, int[]>? at, Poe2BossesLate.MoveKind kind) =>
+            new(new(id, 1, skill, animation, null, 500, null, 0, 0, [new Poe2BossesLate.StatSet(id, 1, 0)], at is null ? null : [new("clip", 500, null, at)]),
+                kind, animation is not null, 0, 500, 1000, 10, 10, 1, false, [], null);
+        var move = Of(effect, active, "DodgeForward", events.ToDictionary(e => e.Name, e => new[] { e.Ms }), Poe2BossesLate.MoveKind.Action);
+        return Poe2BossesLate.TriggeredBy(move, [move, Of("EASVoodooKingMazePhase", "empty_action_spell", "Cast", new(), Poe2BossesLate.MoveKind.Action),
+            Of("VoodooKingTeleportFlee", "teleport_no_los", "Teleport", new(), Poe2BossesLate.MoveKind.Action),
+            Of("GAVoodooKingVineCascadeSmall", "geometry_attack", null, null, Poe2BossesLate.MoveKind.AreaAttack)]);
+    }
+
+    /// <summary>The King in the Mists (film of 2026-12-27) hit with every dash, teleport and hex, with nothing to be seen: his own name alone had
+    /// given them the vine cascade's hit. The game's data gives them none.</summary>
+    [Fact]
+    public void An_action_that_only_moves_the_boss_does_not_get_another_skills_hit_by_the_boss_s_name()
+    {
+        Assert.Null(KingsPart("VoodooKingDashForward", "empty_action_spell", ("unhighlightable", 0), ("highlightable", 380)));
+        Assert.Null(KingsPart("VoodooKingTeleport", "teleport_no_los", ("contact", 704)));                 // that contact is the teleport itself
+        Assert.Null(KingsPart("EASVoodooKingHexNoStandingAllowed", "empty_action_spell", ("debuff", 500)));
+        Assert.Null(KingsPart("EASVoodooKingSummonEffigy", "empty_action_spell", ("death_effigy", 900)));
+    }
+
+    /// <summary>Where the data leaves it open, the hit stays: a contact, a blow's or a shot's event, or a word of its own in common.</summary>
+    [Fact]
+    public void An_action_that_may_strike_keeps_its_hit()
+    {
+        Assert.Equal("GAVoodooKingVineCascadeSmall", KingsPart("EASVoodooKingRoots", "empty_action_spell", ("contact", 500))?.Effect);
+        Assert.Equal("GAVoodooKingVineCascadeSmall", KingsPart("EASVoodooKingRoots", "empty_action_spell", ("unhighlightable", 0), ("proj1", 300))?.Effect);
+        Assert.Equal("GAVoodooKingVineCascadeSmall", KingsPart("EASVoodooKingVineDash", "empty_action_spell", ("unhighlightable", 0))?.Effect);
+        Assert.Equal("GAVoodooKingVineCascadeSmall", KingsPart("DTTVoodooKingLeap", "dash_to_target", ("hit_ground", 300))?.Effect);
     }
 
     [Fact]
@@ -288,5 +360,55 @@ public class BossesLatePoe2Tests
         for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
             if (File.Exists(Path.Combine(d.FullName, "GameServer.slnx"))) return d.FullName;
         return Directory.GetCurrentDirectory();
+    }
+
+    [Fact]
+    public void Each_line_goes_to_its_own_event_or_move_in_any_order()
+    {
+        Poe2BossesLate.LineGroup Group(string move) => new(move, [new(move + "_1", "...")]);
+        const string name = "TheVeryOldKingOfTheMarshesBoss";
+        Poe2BossesLate.LineGroup[] lines = [Group(name + "_CombatEmerge"), Group(name + "_CombatDefeat"), Group(name + "_BoneStorm"), Group(name + "_BoneWall")];
+        var boss = Boss() with { Id = "Metadata/Monsters/MarshKing/" + name, Skills = [Skill("GSMarshKingBoneStorm", "geometry_spell", "SpellA"), Skill("GSMarshKingBoneWall", "geometry_spell", "SpellB"), Skill("GAMarshKingFrostClaw", "geometry_attack", "SpellC")] };
+        foreach (var order in new[] { lines, [.. lines.Reverse()], [lines[2], lines[0], lines[3], lines[1]] })
+        {
+            var b = boss with { Lines = order };
+            var moves = Poe2BossesLate.Moves(b).ToDictionary(m => m.Effect, m => m.Lines?.Move);
+            Assert.Equal(name + "_CombatEmerge", Poe2BossesLate.LinesFor(b, Poe2BossesLate.LineEvent.Engage)?.Move);
+            Assert.Equal(name + "_CombatDefeat", Poe2BossesLate.LinesFor(b, Poe2BossesLate.LineEvent.Death)?.Move);
+            Assert.Equal((name + "_BoneStorm", name + "_BoneWall", null), (moves["GSMarshKingBoneStorm"], moves["GSMarshKingBoneWall"], moves["GAMarshKingFrostClaw"]));
+        }
+    }
+
+    [Fact]
+    public void A_move_without_a_contact_keeps_its_clips_length_and_one_without_an_animation_is_not_picked()
+    {
+        var boss = Boss() with { Id = "Metadata/Monsters/Test/Test", Skills = [Skill("GATestSwing", "geometry_attack", "SpellA", 2000, 900), Skill("GATestSilent", "geometry_attack", "SpellB", 2000, null), Skill("GATestPart", "geometry_attack", null, null, null)] };
+        var moves = Poe2BossesLate.Moves(boss).ToDictionary(m => m.Effect);
+        Assert.Equal((true, true, false), (moves["GATestSwing"].Selectable, moves["GATestSilent"].Selectable, moves["GATestPart"].Selectable));
+        var script = Protocol.Instance.InstanceSessionPoe2.LateScript(boss).Phases[0].Moves.ToDictionary(m => m.Effect!);
+        Assert.Equal(["GATestSilent", "GATestSwing"], script.Keys.Order());
+        Assert.Equal((0.9, 2.0), (script["GATestSwing"].DelaySeconds!.Value, script["GATestSwing"].ActionSeconds!.Value));
+        Assert.Equal(2.0, script["GATestSilent"].ActionSeconds);
+        Assert.InRange(script["GATestSilent"].DelaySeconds!.Value, 0, 2);
+    }
+
+    [Fact]
+    public void Map_scaling_leaves_the_campaign_copy_alone_and_does_not_add_up()
+    {
+        var boss = Boss() with { Areas = [new("MapSinkhole", "Sinkhole", 65, "map"), new("G4_4_2", "Halls", 47, "act4")] };
+        var plain = new Protocol.Instance.Poe2Monster(boss.Id, 1488, 47, new Protocol.Instance.MonsterObjectPoe2(1, 1, 5000, Protocol.Instance.MonsterObjectPoe2.BaseComponents), Attack: new Poe2Monsters.Attack(100, 200, 1000, 7, 1, 1));
+        (uint, int, int) Of(Protocol.Instance.Poe2Monster m) => (m.Object.Life, m.Attack!.MinimumDamage, m.Attack.MaximumDamage);
+        var (life, damage) = (Poe2BossesLate.MapBossLifePercent, Poe2BossesLate.MapBossDamagePercent);
+        try
+        {
+            (Poe2BossesLate.MapBossLifePercent, Poe2BossesLate.MapBossDamagePercent) = (50, 20);
+            for (int time = 0; time < 3; time++)
+            {
+                Assert.Equal((7500u, 120, 240), Of(Poe2BossesLate.Placed(plain, boss, "MapSinkhole")));
+                Assert.Equal((5000u, 100, 200), Of(Poe2BossesLate.Placed(plain, boss, "G4_4_2")));
+            }
+            Assert.Equal((5000u, 100, 200), Of(plain));
+        }
+        finally { (Poe2BossesLate.MapBossLifePercent, Poe2BossesLate.MapBossDamagePercent) = (life, damage); }
     }
 }

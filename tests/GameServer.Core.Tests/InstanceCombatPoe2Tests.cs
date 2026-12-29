@@ -56,7 +56,7 @@ public class InstanceCombatPoe2Tests
 
         Assert.Empty(early);
         // The action hit (0x1cd: the punch's effects on the zombie, east of the player), then its life.
-        Assert.Equal([InstanceSkillsPoe2.ActionHit(0x1000, 0x1001, InstanceSkillsPoe2.MeleeHitFlags, 64),
+        Assert.Equal([InstanceSkillsPoe2.ActionHit(0x1000, 0x1001, InstanceSkillsPoe2.MeleeHitFlags, 64, 0x8001),
             InstanceCombatPoe2.LifeUpdate(0x1001, 20 - damage)], hit);
         Assert.Equal(20 - damage, session.MonsterLife(0));
         Assert.Equal((203, 200), session.Walk.Cell(0.40));
@@ -74,10 +74,10 @@ public class InstanceCombatPoe2Tests
         var echo = session.Handle(PunchZombie, 2);
         session.Handle(Release, 2);   // the client lets go at once
 
-        Assert.Equal([InstanceSkillsPoe2.ActionHit(0x1000, 0x1001, InstanceSkillsPoe2.MeleeHitFlags, 64),
-            InstanceCombatPoe2.StatsUpdate(0x1001, [(InstanceCombatPoe2.HideMiniLifeBar, 1)]),
-            InstanceCombatPoe2.LifeUpdate(0x1001, 0)], kill);
-        Assert.Equal("01D3" + "00001001" + "00000000" + "00" + "0000" + "00" + "01" + (Poe2Build.Is101 ? "A675" : Poe2Build.Is100 ? "A674" : "A733") + "01", Convert.ToHexString(kill[1]));
+        // The blow behind the death: the client lets the body fall by the blow's side only when its life is at 0 already.
+        Assert.Equal([InstanceCombatPoe2.StatsUpdate(0x1001, [(InstanceCombatPoe2.HideMiniLifeBar, 1)]), InstanceCombatPoe2.LifeUpdate(0x1001, 0),
+            InstanceSkillsPoe2.ActionHit(0x1000, 0x1001, InstanceSkillsPoe2.MeleeHitFlags, 64, 0x8001)], kill);
+        Assert.Equal("01D3" + "00001001" + "00000000" + "00" + "0000" + "00" + "01" + (Poe2Build.Is101 ? "A675" : Poe2Build.Is100 ? "A674" : "A733") + "01", Convert.ToHexString(kill[0]));
         Assert.Equal(InstanceSkillsPoe2.ActionStartedId, (ushort)(echo.Single()[0] << 8 | echo.Single()[1]));
         Assert.Empty(session.Tick(5));
     }
@@ -99,9 +99,9 @@ public class InstanceCombatPoe2Tests
 
         Assert.True(halfway.Y > 205 && halfway.Y < 225, $"halfway at {halfway}");
         var end = session.Walk.Cell(2);
-        Assert.True(Math.Abs(end.X - 210) <= 1 && Math.Abs(end.Y - 227) <= 1, $"ends at {end}");
+        Assert.Equal((208, 224), end);               // the first cell on the way within 7 (Punch's 8 - 1) of (210, 230)
         var echo = session.Handle(punch, 2.1);       // the next use starts from there
-        Assert.Equal(InstanceSkillsPoe2.ActionStarted(0x1000, end.X, end.Y, end.X + 10, end.Y + 30, 0x102, 0x0400), echo.Single());
+        Assert.Equal(InstanceSkillsPoe2.ActionStarted(0x1000, end.X, end.Y, end.X + 10, end.Y + 30, 0x102, 0x0400, sequence: 0x8002), echo.Single());
     }
 
     internal static readonly byte[] Release = Convert.FromHexString("01AC00");

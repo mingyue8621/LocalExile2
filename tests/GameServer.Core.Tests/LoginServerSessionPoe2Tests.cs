@@ -129,6 +129,51 @@ public class LoginServerSessionPoe2Tests
         Assert.Equal((shared.Id, 1u), (home.Instance, home.Seed));
     }
 
+    sealed class FakeClock : TimeProvider
+    {
+        public DateTimeOffset Now = new(2026, 10, 16, 12, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    /// <summary>The Gateway keeps its memory of an instance for the time Auth names, and Auth counts it from the Gateway's "leave".</summary>
+    [Fact]
+    public async Task The_gateway_learns_the_instances_own_lifetime_and_its_leave_starts_it()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = new TcpClient();
+        await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint);
+        using var peer = await listener.AcceptTcpClientAsync();
+        var accounts = new AccountService(new JsonAccountStore());
+        var clock = new FakeClock();
+        var registry = new InstanceRegistry(clock);
+        var directory = new InstanceDirectory(registry, accounts);
+        InstanceDirectory.LoginLink? link = null;
+        var session = new LoginServerSession(accounts) { SteamAccount = "steam", Assign = s => directory.AssignStart(s, link!) };
+        link = new InstanceDirectory.LoginLink(peer.GetStream(), session.Keyring.Ciphers(1), session, "test", LoginDialect.Poe2V100);
+        RoundTrip(session, SteamLogin, LoginDialect.Poe2V100);
+        uint login = Assert.IsType<InstanceInfoPoe2>(Assert.Single(RoundTrip(session, new PlayPoe2(0, [new(0, 0)]), LoginDialect.Poe2V100))).U32_38;
+
+        const ushort clearfell = 0x9875;
+        uint ticket = directory.Handle(new() { Op = "transfer", Ticket = login, Area = clearfell }).Ticket;
+        var entered = directory.Handle(new() { Op = "resolve", Ticket = ticket });
+        var instance = registry.Get(entered.Instance)!;
+        Assert.Equal(instance.Lifetime.TotalSeconds, entered.Lifetime);
+        Assert.InRange(entered.Lifetime, 8 * 60, 15 * 60);
+
+        directory.Handle(new() { Op = "leave", Ticket = ticket });
+        clock.Now += TimeSpan.FromMinutes(5);
+        Assert.Equal(instance.Lifetime - TimeSpan.FromMinutes(5), registry.TimeLeft(instance));
+
+        // Its client connects once more with the same ticket: the instance is in use again, for as long as that lasts.
+        Assert.Equal(entered.Lifetime, directory.Handle(new() { Op = "resolve", Ticket = ticket }).Lifetime);
+        clock.Now += TimeSpan.FromHours(1);
+        Assert.True(directory.Handle(new() { Op = "resolve", Ticket = ticket }).Ok);
+        directory.Handle(new() { Op = "leave", Ticket = ticket });
+        clock.Now += instance.Lifetime;
+        Assert.False(directory.Handle(new() { Op = "resolve", Ticket = ticket }).Ok);
+    }
+
     [Fact]
     public void A_default_character_name_taken_elsewhere_is_reported_and_the_login_goes_on()
     {
@@ -305,6 +350,42 @@ public class LoginServerSessionPoe2Tests
         Assert.Equal(CharacterClass.Monk, session.CharacterClass);
     }
 
+    [Theory]
+    [InlineData(1u, false)]
+    [InlineData(uint.MaxValue, false)]
+    [InlineData(0u, true)]
+    public void Play_with_an_index_past_the_list_is_refused_and_enters_nobody(uint index, bool noCharacters)
+    {
+        var accounts = new AccountService(new JsonAccountStore());
+        var session = new LoginServerSession(accounts) { SteamAccount = "steam", SteamCharacter = "Wanderer", Assign = _ => (0x3f70, 1) };
+        RoundTrip(session, SteamLogin);
+        RoundTrip(session, new U32Message(0x18, 7));
+        if (noCharacters) Assert.True(accounts.DeleteCharacter(session.Account!.Id, accounts.Characters(session.Account.Id).Single().Id).Ok);
+
+        var replies = RoundTrip(session, new PlayPoe2(0, [new U32Pair(index, 0)]));
+
+        Assert.Equal(noCharacters ? 0 : 1, Assert.IsType<CharacterListPoe2>(replies[0]).Entries.Count);
+        Assert.Equal(new ResultPoe2(0x0f, LoginServerSession.ResultCharacterDoesNotExist, 7), replies[1]);
+        Assert.Equal(2, replies.Count);
+        Assert.Null(session.CharacterName);
+    }
+
+    [Fact]
+    public void A_name_may_have_underscores_and_an_older_name_with_a_digit_still_plays()
+    {
+        var store = new JsonAccountStore();
+        var accounts = new AccountService(store);
+        var session = new LoginServerSession(accounts) { SteamAccount = "steam", SteamCharacter = "Wanderer", Assign = _ => (0x3f70, 1) };
+        RoundTrip(session, SteamLogin);
+        Assert.Equal(LoginServerSession.ResultOk, Assert.IsType<CreateCharacterResultPoe2>(RoundTrip(session, Create("Big_Brother"))[1]).Result);
+        store.UpdateCharacter(store.FindCharacter("Big_Brother")! with { Name = "Brother-2" });
+        var list = Assert.IsType<CharacterListPoe2>(Assert.Single(RoundTrip(session, new U32Message(0x18, 0))));
+
+        RoundTrip(session, new PlayPoe2(0, [new U32Pair((uint)list.Entries.ToList().FindIndex(e => e.Name == "Brother-2"), 0)]));
+
+        Assert.Equal("Brother-2", session.CharacterName);
+    }
+
     static CreateCharacterPoe2 Create(string name, string startState = "DexIntFourBDefault", string league = "Standard") =>
         new(name, league, 7, 0, 0, startState, new byte[32]);
 
@@ -338,6 +419,8 @@ public class LoginServerSessionPoe2Tests
     [InlineData("Brother", "IntFourDefault", "Ruthless", LoginServerSession.ResultLeagueDoesNotExist)]
     [InlineData("Wanderer", "IntFourDefault", "Standard", LoginServerSession.ResultCharacterNameTaken)]
     [InlineData("Bo", "IntFourDefault", "Standard", LoginServerSession.ResultCharacterNameTooShort)]
+    [InlineData("Brother2", "IntFourDefault", "Standard", LoginServerSession.ResultCharacterNameInvalid)]
+    [InlineData("Big-Brother", "IntFourDefault", "Standard", LoginServerSession.ResultCharacterNameInvalid)]
     public void A_refused_creation_sends_only_the_result(string name, string startState, string league, ushort expected)
     {
         var session = new LoginServerSession(new AccountService(new JsonAccountStore())) { SteamAccount = "steam", SteamCharacter = "Wanderer" };
@@ -373,5 +456,36 @@ public class LoginServerSessionPoe2Tests
 
         Assert.Equal(LoginServerSession.ResultAccountDoesNotExist, result.Result);
         Assert.True(session.Failed);
+    }
+
+    [Fact]
+    public void Details_asked_in_turn_and_the_list_after_a_change_show_each_character_its_own_gear()
+    {
+        Poe2Items.ItemType Weapon(uint hash, ushort look) => new("Weapon" + hash, (int)hash, "Weapon", hash, 1, 3, 1, look, ["Base"], ItemClass: 8, Stance: 2, ClassName: "Wand");
+        var types = new[] { Weapon(501, 71), Weapon(502, 72), Weapon(503, 73) }.ToDictionary(t => t.Hash);
+        var accounts = new AccountService(new JsonAccountStore());
+        var session = new LoginServerSession(accounts) { SteamAccount = "steam", SteamCharacter = "Wanderer", Poe2Preview = c => Poe2Equipment.Preview(c.Items, types) };
+        RoundTrip(session, SteamLogin);
+        accounts.CreateCharacter(session.Account!.Id, "Second", CharacterClass.Monk);
+        SavedItem Hand(uint hash) => new(3, 0, 0, hash, 1);
+        Assert.True(accounts.SetItems("Wanderer", [Hand(501)]).Ok);
+        Assert.True(accounts.SetItems("Second", [Hand(502)]).Ok);
+        byte[] Shown(uint hash) => CharacterPreviewPoe2.Blob([Poe2Equipment.Visible(types[hash], Poe2Equipment.Weapon1Row)]);
+        var worn = new Dictionary<string, uint> { ["Wanderer"] = 501, ["Second"] = 502 };
+        void Check()
+        {
+            var list = Assert.IsType<CharacterListPoe2>(Assert.Single(RoundTrip(session, new U32Message(0x18, 7))));
+            Assert.Equal(2, list.Entries.Count);
+            Assert.Contains(worn.Values, w => Shown(w).SequenceEqual(list.Data));        // the selected one's
+            for (int turn = 0; turn < 4; turn++)
+            {
+                var detail = Assert.IsType<CharacterDetailPoe2>(Assert.Single(RoundTrip(session, new CharacterDetailRequestPoe2(7, (byte)(turn % 2)))));
+                Assert.Equal(Shown(worn[list.Entries[turn % 2].Name]), detail.Data);
+            }
+        }
+        Check();
+        Assert.True(accounts.SetItems("Second", [Hand(503)]).Ok);
+        worn["Second"] = 503;
+        Check();
     }
 }

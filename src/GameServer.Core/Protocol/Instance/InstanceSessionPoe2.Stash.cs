@@ -69,7 +69,7 @@ public sealed partial class InstanceSessionPoe2
         _savedStash = SaveStash();
     }
 
-    /// <summary>The tabs' inventories (0xdf, the 14-byte messages of the entry's inventory buffer), each its type's size.</summary>
+    /// <summary>The tabs' inventories (0xdf, in the entry's inventory buffer), each its type's size, and their sub-stashes'.</summary>
     private IEnumerable<byte[]> StashInventories() =>
         _stashTabs.Select((tab, i) => InstanceInventoriesPoe2.AddInventory(tab.InventoryId, InstanceStashTabsPoe2.Slot(_stashLayouts, StashTypeOf(i))))
             .Concat(SubStashInventories());
@@ -88,12 +88,13 @@ public sealed partial class InstanceSessionPoe2
     }
 
     // The account's stash folders (wave 53): each holds at least one tab (a free or a bought one, wave 57), and a tab is
-    // in one folder at most.
+    // in one folder at most. A folder the client emptied itself stays here without tabs until the next list goes out: the
+    // client's records, whose indices its messages name, still have it.
     private List<SavedStashFolder> _stashFolders = [];
     private Action<IReadOnlyList<SavedStashFolder>>? _onStashFolders;
 
     /// <summary>The stash folders as the account keeps them.</summary>
-    public IReadOnlyList<SavedStashFolder> StashFolders { get { lock (_lock) return [.. _stashFolders]; } }
+    public IReadOnlyList<SavedStashFolder> StashFolders { get { lock (_lock) return FilledFolders(); } }
 
     // The saved folders, with tabs the stash does not have, tabs already in an earlier folder and empty folders left out.
     private void InitStashFolders(IEnumerable<SavedStashFolder>? folders, Action<IReadOnlyList<SavedStashFolder>>? onStashFolders)
@@ -103,16 +104,25 @@ public sealed partial class InstanceSessionPoe2
         foreach (var f in folders ?? [])
         {
             List<int> tabs = [.. (f.Tabs ?? []).Where(t => t >= 0 && t < _stashTabs.Count && StashTypeOf(t) != InstanceStashPoe2.TradeStash && placed.Add(t))];
-            if (tabs.Count > 0) _stashFolders.Add(new(f.Name ?? InstanceStashPoe2.NewFolderName, tabs));
+            if (tabs.Count > 0) _stashFolders.Add(f with { Name = f.Name ?? InstanceStashPoe2.NewFolderName, Tabs = tabs });
         }
     }
 
     /// <summary>The tab list as the client is sent it: the free tabs, the bought ones but the Merchant's, then the folders
-    /// (<see cref="InstanceStashPoe2.Tabs"/>).</summary>
-    private IReadOnlyList<InstanceStash.Tab> StashTabs() => InstanceStashPoe2.Tabs(_stashFolders, _boughtTabs, SubStashRecords());
+    /// (<see cref="InstanceStashPoe2.Tabs"/>). From here on the session has the indices and positions of this list.</summary>
+    private IReadOnlyList<InstanceStash.Tab> StashTabs()
+    {
+        _stashFolders.RemoveAll(f => f.Tabs.Count == 0);
+        TakeNumbering(InstanceStash.Personal);
+        return InstanceStashPoe2.Tabs(_stashFolders, _boughtTabs, SubStashRecords(), _upgradedFree, KeptTabSettings());
+    }
 
     /// <summary>The trade list: the Merchant's tabs (<see cref="InstanceStashPoe2.TradeTabs"/>).</summary>
-    private IReadOnlyList<InstanceStash.Tab> TradeStashTabs() => InstanceStashPoe2.TradeTabs(_boughtTabs);
+    private IReadOnlyList<InstanceStash.Tab> TradeStashTabs()
+    {
+        TakeNumbering(InstanceStashPoe2.TradeKind);
+        return InstanceStashPoe2.TradeTabs(_boughtTabs, KeptTabSettings());
+    }
 
     /// <summary>How many tabs the personal list shows (its folders' indices start there).</summary>
     private int PersonalTabCount => InstanceStashPoe2.ListedTabs(_boughtTabs, InstanceStash.Personal).Count;
@@ -128,28 +138,26 @@ public sealed partial class InstanceSessionPoe2
 
     // C→S 0xf1: a normal tab into a folder (folder = that folder's index), out of its folder (0xffff), or into a new
     // folder (folder = the tab itself: "Create new folder"). The client moves a tab into an existing folder or out of one
-    // itself, but for a new folder it waits, with the panel's button disabled, for a tab list that has the folder. So every
-    // 0xf1 is answered with the whole list (S→C 0x14e), which also puts back a local move the server refused (a folder
-    // index it does not have, a folder into a folder). A folder left empty goes: the folders after it move down one index,
-    // which the list sent tells the client. Saved with the account at each change.
-    private IReadOnlyList<byte[]> MoveStashTab(byte kind, ushort tab, ushort folder)
+    // itself, so that gets no answer: a list would put the tabs back to the positions before the drag, whose 0xec comes
+    // right after the 0xf1 (AnswerApplied). For a new folder it waits, with the panel's button disabled, for a tab list that
+    // has the folder; and a move the server refuses (a folder index it does not have, a folder into a folder) is put back
+    // by the list too. A folder left empty goes with the next list. Saved with the account at each change.
+    private IReadOnlyList<byte[]> MoveStashTab(byte kind, ushort tab, ushort folder, double now)
     {
         if (kind != InstanceStash.Personal) return [];
         int into = folder - PersonalTabCount;
-        bool create = folder == tab, outOf = folder == InstanceStashPoe2.NoFolder, existing = into >= 0 && into < _stashFolders.Count;
+        bool create = folder == tab, existing = into >= 0 && into < _stashFolders.Count;
         // The folders keep storage indices (the list's own while no Merchant's tab sits among the bought ones).
-        if (StorageOf(kind, tab) is int stored && (create || outOf || existing))
-        {
-            var folders = _stashFolders.Select(f => f with { Tabs = [.. f.Tabs.Where(t => t != stored)] }).ToList();
-            if (create) folders.Add(new(InstanceStashPoe2.NewFolderName, [stored]));
-            else if (existing) folders[into] = folders[into] with { Tabs = [.. folders[into].Tabs, stored] };
-            folders.RemoveAll(f => f.Tabs.Count == 0);
-            bool changed = folders.Count != _stashFolders.Count
-                || folders.Zip(_stashFolders).Any(p => p.First.Name != p.Second.Name || !p.First.Tabs.SequenceEqual(p.Second.Tabs));
-            _stashFolders = folders;
-            if (changed) _onStashFolders?.Invoke([.. _stashFolders]);
-        }
-        return [InstanceStashPoe2.TabList(StashTabs())];
+        if (StorageOf(kind, tab) is not int stored || !create && !existing && folder != InstanceStashPoe2.NoFolder)
+            return [StashList(kind, now)];
+        int from = _stashFolders.FindIndex(f => f.Tabs.Contains(stored));
+        if (!create && from == (existing ? into : -1)) return [StashList(kind, now)];   // it is there already
+        TakeOutOfFolders([stored]);
+        if (existing && !create) _stashFolders[into] = _stashFolders[into] with { Tabs = [.. _stashFolders[into].Tabs, stored] };
+        if (create) _stashFolders.Add(new(InstanceStashPoe2.NewFolderName, [stored]));
+        IReadOnlyList<byte[]> answer = create ? [StashList(kind, now)] : AnswerApplied(kind, now);
+        SaveStashLayout();
+        return answer;
     }
 
     // The click on the Stash object, once the player is in reach: S→C 0x98 kind 1 with the object; the panel keeps its
@@ -205,18 +213,17 @@ public sealed partial class InstanceSessionPoe2
     {
         int size = ItemStack(entry), moved = 0;
         amount = Math.Min(amount, entry.Item.StackSize);
+        var item = IsMerchantTab(into) ? entry.Item : Unlisted(from, entry.Item);   // as MoveWhole
         var added = new List<byte[]>();
-        var withdrawn = Unlisted(from, entry.Item);
         while (moved < amount)
         {
             int chunk = Math.Min(size, amount - moved);
-            if (into.Add(withdrawn with { StackSize = (ushort)chunk }, entry.Width, entry.Height, size) is not { } change) break;
+            if (into.Add(item with { StackSize = (ushort)chunk }, entry.Width, entry.Height, size) is not { } change) break;
             added.Add(change);
             moved += chunk;
         }
         if (moved == 0 || from.Take(entry.Id, moved) is not { } taken) return [];
-        ItemsChanged();
-        return [taken, .. added];
+        return [taken, .. added, .. ItemsChangedInto(into, entry.Item)];
     }
 
     // One item from an inventory into another, whole or not at all: the removal, then the addition (0xde each), saved.
@@ -234,6 +241,7 @@ public sealed partial class InstanceSessionPoe2
         bool slotted = IsSlottedTab(into);
         var sub = SubStashOf(into);
         var target = slotted ? SlotTarget(into, entry, maxStack) : sub is not null ? SubStashFree(sub, entry) : null;
+        if (slotted && target is null) return MoveIntoSlots(from, entry, into, maxStack);
         bool room = slotted || sub is not null ? target is not null : TabHolds(into, entry.Item.TypeHash) && (into.FreeCell(entry.Width, entry.Height) is not null
             || maxStack > 1 && into.Items.Where(e => e.Item.TypeHash == entry.Item.TypeHash).Sum(e => Math.Max(0, maxStack - e.Item.StackSize)) >= entry.Item.StackSize);
         if (!room || from.Remove(itemId) is not { } removed) return [];
@@ -242,18 +250,35 @@ public sealed partial class InstanceSessionPoe2
             : into.Add(moved, entry.Width, entry.Height, maxStack);
         if (added is null)   // unreachable after the room check
             return from.Restore(entry.Item, entry.Width, entry.Height, entry.X, entry.Y) is { } back ? [removed, back] : [removed];
-        ItemsChanged();
-        return [removed, added];
+        return [removed, added, .. ItemsChangedInto(into, entry.Item)];
     }
 
-    private sealed class SavedItemComparer : IEqualityComparer<SavedItem>
+    internal sealed class SavedItemComparer : IEqualityComparer<SavedItem>
     {
         public static readonly SavedItemComparer Instance = new();
 
         public bool Equals(SavedItem? a, SavedItem? b) =>
-            ReferenceEquals(a, b) || a is not null && b is not null && a with { Mods = null } == b with { Mods = null }
-                && (a.Mods ?? []).Select(m => (m.Hash, string.Join(',', m.Values)))
-                    .SequenceEqual((b.Mods ?? []).Select(m => (m.Hash, string.Join(',', m.Values))));
+            ReferenceEquals(a, b) || a is not null && b is not null
+                && a with { Mods = null, Implicits = null, Name = null, Craft = null, Tamed = null, Unknown = null }
+                    == b with { Mods = null, Implicits = null, Name = null, Craft = null, Tamed = null, Unknown = null }
+                && Same(a.Mods, b.Mods) && Same(a.Implicits, b.Implicits) && (a.Name ?? []).SequenceEqual(b.Name ?? [])
+                && Same(a.Craft, b.Craft) && (a.Tamed?.Monster, a.Tamed?.Rarity) == (b.Tamed?.Monster, b.Tamed?.Rarity)
+                && Same(a.Tamed?.Mods, b.Tamed?.Mods);
+
+        private static bool Same(SavedCraft? a, SavedCraft? b) =>
+            ReferenceEquals(a, b) || a is not null && b is not null
+                && a with { Enchants = null, Sockets = null, Jewels = null, InherentSupports = null, InherentExperience = null, Unknown = null }
+                    == b with { Enchants = null, Sockets = null, Jewels = null, InherentSupports = null, InherentExperience = null, Unknown = null }
+                && Same(a.Enchants, b.Enchants) && (a.Sockets ?? []).SequenceEqual(b.Sockets ?? [])
+                && Same(a.Jewels, b.Jewels) && Same(a.InherentSupports, b.InherentSupports)
+                && (a.InherentExperience?.Count ?? 0) == (b.InherentExperience?.Count ?? 0) && (a.InherentExperience ?? new Dictionary<int, int>()).All(e => b.InherentExperience!.TryGetValue(e.Key, out int other) && other == e.Value);
+
+        private static bool Same(IReadOnlyList<SavedMod>? a, IReadOnlyList<SavedMod>? b) =>
+            (a?.Count ?? 0) == (b?.Count ?? 0)
+                && (a ?? []).Zip(b ?? []).All(m => (m.First.Hash, m.First.Flags, m.First.Veil) == (m.Second.Hash, m.Second.Flags, m.Second.Veil) && m.First.Values.SequenceEqual(m.Second.Values));
+
+        private static bool Same(IReadOnlyDictionary<int, SavedItem>? a, IReadOnlyDictionary<int, SavedItem>? b) =>
+            (a?.Count ?? 0) == (b?.Count ?? 0) && (a is null || b is null || a.All(s => b.TryGetValue(s.Key, out var other) && Instance.Equals(s.Value, other)));
 
         public int GetHashCode(SavedItem s) => HashCode.Combine(s.InventoryId, s.X, s.Y, s.TypeHash, s.Stack);
     }

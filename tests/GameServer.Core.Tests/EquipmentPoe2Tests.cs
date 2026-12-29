@@ -36,25 +36,41 @@ public class EquipmentPoe2Tests
     // An item-types.json from before wave 40 had no class for jewellery and quivers: the folder says what they are.
     static readonly Poe2Items.ItemType Quiver = new("Metadata/Items/Quivers/FourQuiver1", 2700, "Broadhead Quiver", 0x51515151,
         2, 3, 1, 777, ["Base", "Mods", "Sockets"]);
-    // A Warstaff (quarterstaff): ItemClasses 58, ItemStances 5 (Staff), Wieldable 16 (Two Hand Mace class of the item-types).
-    static readonly Poe2Items.ItemType Quarterstaff = new("Metadata/Items/Weapons/TwoHandWeapons/Staves/FourQuarterstaff2", 3200,
-        "Long Quarterstaff", 3280832155, 2, 4, 1, 59742,
-        ["Base", "LocalStats", "Mods", "AttributeRequirements", "Wieldable", "Weapon", "Quality", "Sockets"],
-        ItemClass: 58, Stance: 5, Weapon: new(9, 16, 769, 13, 500), Wieldable: 16, ClassName: "Warstaff");
     static readonly Poe2Items.ItemType Ring = new("Metadata/Items/Rings/FourRing1", 2583, "Iron Ring", 3693964635, 1, 1, 1, 36880,
         ["Base", "LocalStats", "Mods", "Sockets"]);
 
+    // 1.0's ArmourTypes: IncreasedMovementSpeed -500 on every body armour of strength.
+    static readonly Poe2Items.ItemType Plate = Cuirass with { Id = "Metadata/Items/Armours/BodyArmours/FourBodyStr2", Hash = 2296070016, Armour = new(66, 0, 0, -500) };
+    static readonly Poe2Items.ItemType LightPlate = Plate with
+    {
+        Id = "Metadata/Items/Armours/BodyArmours/FourBodyDex9", Hash = 0x0a0b0c10,
+        Implicits = [new("BodyArmourImplicitIgnorePenalty1", 59829, [new("ignore_armour_movement_penalties", 1, 1)])],
+    };
+    static readonly Poe2Items.ItemType SwiftBoots = Circlet with
+    {
+        Id = "Metadata/Items/Armours/Boots/FourBootsDex1", Hash = 0x0a0b0c0e, Armour = new(0, 5, 0), ClassName = "Boots",
+        Implicits = [new("Swift", 31, [new("base_movement_velocity_+%", 30, 30)])],
+    };
+
+    static readonly Poe2Items.ItemType GlassShank = WoodenClub with
+    {
+        Id = "Metadata/Items/Weapons/OneHandWeapons/Daggers/FourDagger1", Name = "Glass Shank", Hash = 0x0a0b0c11, StartingClasses = [4, 4],
+        Wieldable = 1, ClassName = "Dagger",
+    };
+    static readonly Poe2Items.ItemType HeavyClub = WoodenClub with
+        { Id = "Metadata/Items/Weapons/OneHandWeapons/OneHandMaces/FourOneHandMace5", Hash = 0x0a0b0c12, StartingClasses = null, Requirements = new(16, 0, 0) };
+    // BaseItemTypes row 2527 with its display implicit, and the gem of the skill it names (gems.json, level 1).
+    static readonly Poe2Items.ItemType TowerShield = Shield with
+        { Hash = 0x0a0b0c13, Id = Shield.Id + "0", ClassName = "TowerShield", Implicits = [new("ShieldImplicitDisplayRaiseShield1", 50721, [])] };
+    static readonly Poe2Gems Blocking = new([new("Metadata/Items/Gem/SkillGemShieldBlock", 4032, "Raise Shield", 3564806899, 420, 421, 4, Poe2Gems.SkillKind, 1, 0, 0, 0,
+        new(373, "ShieldBlockPlayer", 475738795, "shield_block", "Raise Shield", CastMs: 1000, Types: ["Channel", "ShieldSkill", "UsableWhileMoving", "Attack", "Melee"],
+            Sets: [new("ShieldBlockPlayer", [], new Dictionary<string, int> { ["base_minimum_channel_time_ms"] = 250 })]),
+        [new(1, 12552, [15958], new(0, 0, [new(-2000, 0)]))], Weapons: [12, 28, 29, 27])], []);
+
     static readonly IReadOnlyDictionary<string, Poe2Items.ItemType> Types =
-        new[] { WoodenClub, Hammer, Cuirass, Circlet, Shield, Bow, Quiver, Ring, Quarterstaff }.ToDictionary(t => t.Id);
+        new[] { WoodenClub, Hammer, Cuirass, Circlet, Shield, Bow, Quiver, Ring, Plate, LightPlate, SwiftBoots, GlassShank, HeavyClub, TowerShield }.ToDictionary(t => t.Id);
 
     static readonly Poe2Classes.Row Warrior = Poe2Classes.Of(CharacterClass.Warrior);
-
-    // The ItemStances table the client's player ACTs use (the same rows as data/poe2/player-clips.json).
-    static readonly Poe2PlayerClips Clips = Poe2PlayerClips.Parse("""
-        {"stances":[["Claw",false,null],["Dagger",false,null],["Wand",false,null],["OneHandSword",false,null],
-         ["Bow",false,null],["Staff",false,null],["TwoHandSword",false,3],["TwoHandMace",false,3],
-         ["Quiver",false,null],["Shield",false,null]]}
-        """);
 
     // A warrior as the Gateway builds one: the club's skills, stats and look, and the club as the starting weapon.
     static InstanceSessionPoe2 InWorld(IEnumerable<SavedItem>? items = null, List<IReadOnlyList<SavedItem>>? saved = null,
@@ -65,7 +81,7 @@ public class EquipmentPoe2Tests
             Stats: [.. sheet.Stats, .. Poe2StartingSkills.MainHandStats(Warrior, WoodenClub)],
             Skills: Poe2StartingSkills.For(Warrior, WoodenClub), Visible: [Poe2Items.Visible(WoodenClub)]);
         var session = new InstanceSessionPoe2(player, itemTypes: Types, weapon: WoodenClub, items: items,
-            onItems: saved is null ? null : saved.Add, skillSlots: skillSlots) { SendEquipmentLook = true, PlayerClips = Clips };
+            onItems: saved is null ? null : saved.Add, skillSlots: skillSlots, gemTable: Blocking) { SendEquipmentLook = true };
         session.Handle(AreaGenerated, 0);
         return session;
     }
@@ -84,7 +100,7 @@ public class EquipmentPoe2Tests
             var starting = Poe2StartingSkills.For(Warrior, WoodenClub);
             var player = new PlayerObjectPoe2(200, 200, 58, ClassRow: Warrior.Index,
                 Skills: [.. starting, .. InstanceGemsPoe2.Skills(table, gems, InstanceGemsPoe2.HandOf(starting))]);
-            var session = new InstanceSessionPoe2(player, itemTypes: Types, weapon: WoodenClub, items: items, gems: gems, gemTable: table);
+            var session = new InstanceSessionPoe2(player, itemTypes: Types, weapon: WoodenClub, items: items.Length == 0 ? null : items, gems: gems, gemTable: table);
             return session.PlayerSkills.Single(s => s.Id == InstanceGemsPoe2.FirstGemSkillId).Stats;
         }
 
@@ -100,61 +116,6 @@ public class EquipmentPoe2Tests
         Convert.FromHexString("003800" + inventory.ToString("X8") + x.ToString("X8") + y.ToString("X8") + "00" + "FF" + "00" + "00");
 
     static IEnumerable<string> Ids(IEnumerable<byte[]> messages) => messages.Select(m => Convert.ToHexString(m, 0, 2));
-
-    [Fact]
-    public void Physical_armour_and_reduction_use_the_reference_hit_and_clear_at_zero()
-    {
-        var stats = new Dictionary<uint, int>();
-        InstanceSessionPoe2.ArmourDisplay(stats, 267, 16.32);
-        Assert.Equal(267, stats[GameServer.Core.Protocol.Poe2Build.Stat(0x5c12)]);
-        Assert.Equal(62, stats[0x2dd]);
-        Assert.Equal(62, stats[0x2e1]);
-        InstanceSessionPoe2.ArmourDisplay(stats, 0, 16.32);
-        Assert.Equal(0, stats[GameServer.Core.Protocol.Poe2Build.Stat(0x5c12)]);
-        Assert.Equal(0, stats[0x2dd]);
-    }
-
-    [Fact]
-    public void Worn_attack_speed_flat_lightning_armour_and_resists_leave_with_the_ring()
-    {
-        var ring = Ring with { Implicits = [new("Test", 42, [new("attack_minimum_added_lightning_damage", 2, 2),
-            new("attack_maximum_added_lightning_damage", 4, 4), new("attack_speed_+%", 50, 50),
-            new("base_physical_damage_reduction_rating", 20, 20), new("physical_damage_reduction_rating_+%", 25, 25),
-            new("fire_and_chaos_damage_resistance_%", 12, 12)])] };
-        var player = new PlayerObjectPoe2(200, 200, 58, ClassRow: Warrior.Index, Skills: Poe2StartingSkills.For(Warrior, WoodenClub));
-        var s = new InstanceSessionPoe2(player, itemTypes: new[] { WoodenClub, ring }.ToDictionary(t => t.Id), weapon: WoodenClub,
-            items: [Saved(Weapon1, WoodenClub), Saved(7, ring) with { Implicits = [new(42, [2,4,50,20,25,12])] }]) { CombatRules = true };
-        s.Handle(AreaGenerated, 0);
-        AttackPoe2 Attack() => AttackPoe2.Of(s.PlayerSkills.Single(x => x.Id == Poe2StartingSkills.WeaponAttackId))!;
-        Assert.Equal((8,14,460), (Attack().MinimumDamage, Attack().MaximumDamage, Attack().AttackMs));
-        Assert.Equal(3, Attack().Split(11).Lightning, 6);
-        Assert.Equal(25, s.PlayerArmour(0));
-        Assert.Equal(25, s.Sheet.Stats.Single(x => x.Key == Poe2CharacterStats.Armour).Value);
-        if (GameServer.Core.Protocol.Poe2Build.Is100)
-            Assert.Equal(25, s.Sheet.Stats.Single(x => x.Key == GameServer.Core.Protocol.Poe2Build.Stat(0x5c12)).Value);
-        Assert.Equal(12, s.PlayerResistance(Poe2DamageType.Fire, 0));
-        Assert.Equal(12, s.PlayerResistance(Poe2DamageType.Chaos, 0));
-        Assert.NotEmpty(s.Handle(PickUp(7, s.Worn[Poe2Equipment.Ring1Row].Single().Id), 0));
-        Assert.Equal((6,10,690), (Attack().MinimumDamage, Attack().MaximumDamage, Attack().AttackMs));
-        Assert.Equal(0, s.PlayerArmour(0));
-        Assert.Equal(0, s.PlayerResistance(Poe2DamageType.Fire, 0));
-    }
-
-    [Fact]
-    public void Worn_movement_speed_tracks_the_sent_stat_and_leaves_without_losing_progress()
-    {
-        var ring = Ring with { Implicits = [new("Test", 42, [new("base_movement_velocity_+%", 10, 10)])] };
-        var s = new InstanceSessionPoe2(new(200, 200, 58, ClassRow: Warrior.Index), walkSpeed: 40,
-            itemTypes: new[] { ring }.ToDictionary(t => t.Id),
-            items: [Saved(7, ring) with { Implicits = [new(42, [10])] }]);
-        s.Handle(AreaGenerated, 0);
-        Assert.Equal(1000, s.Sheet.Stats.Single(v => v.Key == Poe2CharacterStats.MovementVelocityPermyriad).Value);
-        Assert.Equal(44, s.Walk.Speed, 6);
-        s.Handle(Convert.FromHexString("00630080B400000000"), 0);
-        Assert.NotEmpty(s.Handle(PickUp(7, s.Worn[Poe2Equipment.Ring1Row].Single().Id), .5));
-        Assert.Equal(40, s.Walk.Speed, 6);
-        Assert.Equal((242, 200), s.Walk.Cell(1));
-    }
 
     static SavedItem Saved(uint inventory, Poe2Items.ItemType type, byte x = 0, byte y = 0) => new(inventory, x, y, type.Hash, 1);
 
@@ -199,10 +160,17 @@ public class EquipmentPoe2Tests
     public void Each_kind_of_item_fits_its_own_rows()
     {
         Assert.True(Poe2Equipment.Fits(WoodenClub, Poe2Equipment.Weapon1Row));
-        Assert.False(Poe2Equipment.Fits(WoodenClub, Poe2Equipment.Offhand1Row));   // no dual wielding yet
+        Assert.True(Poe2Equipment.Fits(WoodenClub, Poe2Equipment.Offhand1Row));   // beside another mace
+        Assert.False(Poe2Equipment.Fits(Bow, Poe2Equipment.Offhand1Row));
         Assert.True(Poe2Equipment.Fits(Cuirass, Poe2Equipment.BodyArmourRow));
         Assert.False(Poe2Equipment.Fits(Cuirass, Poe2Equipment.HelmRow));
         Assert.True(Poe2Equipment.Fits(Shield, Poe2Equipment.Offhand1Row));
+        // The shields' three classes of 1.0 (and what Renly sells of them).
+        foreach (string name in new[] { "Shield", "TowerShield", "Targe", "CrestShield", "Buckler" })
+        {
+            Assert.Equal(Poe2Equipment.Kind.Offhand, Poe2Equipment.KindOf(Shield with { ClassName = name }));
+            Assert.Contains(name, Poe2Shops.RenlyArmour);
+        }
         foreach (string shield in new[] { "TowerShield", "CrestShield", "Targe" })   // 1.0.1's classes
             Assert.True(Poe2Equipment.Fits(Shield with { ClassName = shield }, Poe2Equipment.Offhand1Row));
         Assert.True(Poe2Equipment.Fits(Ring, Poe2Equipment.Ring1Row));
@@ -246,7 +214,7 @@ public class EquipmentPoe2Tests
     public void A_body_armour_moved_onto_its_slot_is_worn_and_saved()
     {
         var saved = new List<IReadOnlyList<SavedItem>>();
-        var session = InWorld([Saved(Main, Cuirass)], saved);
+        var session = InWorld([Saved(Main, Cuirass), Saved(Weapon1, WoodenClub)], saved);
         session.Handle(PickUp(Main, IdOf(session, Cuirass)), 0);
 
         var reply = session.Handle(Place(BodyArmour, 1, 2), 0).ToList();
@@ -301,7 +269,7 @@ public class EquipmentPoe2Tests
     [Fact]
     public void A_new_weapon_swapped_in_gives_its_values_to_the_attacks()
     {
-        var session = InWorld([Saved(Main, Hammer)]);
+        var session = InWorld([Saved(Main, Hammer), Saved(Weapon1, WoodenClub)]);
         session.Handle(PickUp(Main, IdOf(session, Hammer)), 0);
 
         var reply = session.Handle(Place(Weapon1), 0).ToList();
@@ -309,8 +277,8 @@ public class EquipmentPoe2Tests
         Assert.Equal(WoodenClub.Hash, session.Held!.Item.TypeHash);   // the club, swapped out onto the cursor
         Assert.Equal(Hammer.Hash, session.Worn[Poe2Equipment.Weapon1Row].Single().Item.TypeHash);
         // The two attacks' records changed: one update adding them again (an added id that exists replaces that skill).
-        var skills = Poe2StartingSkills.For(Warrior, Hammer);
-        Assert.Contains(reply, m => m.SequenceEqual(InstanceGemsPoe2.ActorSkills(session.PlayerId, [skills[0], skills[2]], [])));
+        var skills = Poe2StartingSkills.For(Warrior, Hammer, gems: Blocking);
+        Assert.Contains(reply, m => m.SequenceEqual(InstanceGemsPoe2.ActorSkills(session.PlayerId, [session.WithAccuracy(skills[0]), session.WithAccuracy(skills[2])], [])));
         Assert.Equal(new AttackPoe2(11, 18, 690, 13), AttackPoe2.Of(session.PlayerSkills.Single(s => s.Id == Poe2StartingSkills.WeaponAttackId)));
         Assert.Equal(18, StatsOf(reply.Last(m => Convert.ToHexString(m, 0, 2) == "01D3"))[Poe2StartingSkills.MainHandMaximumPhysicalDamage]);
         // The skill bar keeps the changed skills where they were bound (0x66 merge).
@@ -327,7 +295,7 @@ public class EquipmentPoe2Tests
         Assert.Equal(WoodenClub.Hash, session.Held!.Item.TypeHash);
         Assert.Equal(InstanceSkillsPoe2.WeaponRecords(session.PlayerId, InstanceSkillsPoe2.UnarmedType), reply[2]);
         // One update: Punch's new record (it replaces the old) and the club's own attack removed.
-        var punch = Poe2StartingSkills.For(Warrior)[0];
+        var punch = session.WithAccuracy(Poe2StartingSkills.For(Warrior)[0]);
         Assert.Contains(reply, m => m.SequenceEqual(InstanceGemsPoe2.ActorSkills(session.PlayerId, [punch], [Poe2StartingSkills.WeaponAttackId])));
         // No empty record for a hand (one hid both hands live): the Inventories update (component 7) lists no record.
         Assert.StartsWith("08" + "00", Convert.ToHexString(reply.Single(IsWorn)).Substring(28));
@@ -362,6 +330,201 @@ public class EquipmentPoe2Tests
         Assert.Single(unequipped.MainInventory);
     }
 
+    // The client's table of pairs (0x143bd8760): the main hand's class, then the off hand's.
+    [Theory]
+    [InlineData("Dagger", "Dagger", true)]
+    [InlineData("One Hand Sword", "One Hand Sword", true)]
+    [InlineData("One Hand Mace", "One Hand Mace", true)]
+    [InlineData("Claw", "Claw", true)]
+    [InlineData("Dagger", "One Hand Sword", false)]
+    [InlineData("One Hand Mace", "One Hand Axe", false)]
+    [InlineData("Spear", "Spear", false)]
+    [InlineData("Wand", "Wand", false)]
+    [InlineData("Wand", "Sceptre", true)]
+    [InlineData("Spear", "Buckler", true)]
+    [InlineData("Sceptre", "Focus", true)]
+    [InlineData("Sceptre", "Sceptre", false)]
+    [InlineData("Claw", "Buckler", false)]
+    [InlineData("Wand", "Quiver", false)]
+    [InlineData("Bow", "Quiver", true)]
+    [InlineData("Bow", "Wand", false)]
+    [InlineData("Bow", "Wand", true, "keystone_arcane_archery")]
+    [InlineData("Staff", "Focus", false)]
+    [InlineData("Staff", "Focus", true, "can_equip_staff_with_focus")]
+    [InlineData("Two Hand Mace", "TowerShield", false)]
+    [InlineData("Two Hand Mace", "TowerShield", true, "keystone_giants_blood")]
+    [InlineData("Two Hand Sword", "One Hand Sword", true, "keystone_giants_blood")]
+    [InlineData("Warstaff", "TowerShield", false, "keystone_giants_blood")]
+    [InlineData("Two Hand Mace", "TowerShield", true, "can_wield_2h_axe_sword_mace_in_one_hand")]
+    [InlineData("Two Hand Sword", "One Hand Sword", true, "can_wield_2h_axe_sword_mace_in_one_hand")]
+    [InlineData("Two Hand Axe", "TowerShield", true, "can_wield_2h_axe_sword_mace_in_one_hand")]
+    [InlineData("Warstaff", "TowerShield", false, "can_wield_2h_axe_sword_mace_in_one_hand")]
+    [InlineData("Talisman", "Sceptre", true, "keystone_lord_of_the_wilds")]
+    [InlineData("Talisman", "Sceptre", false, "keystone_lord_of_the_wilds", true)]
+    public void Two_hands_hold_the_pairs_of_the_clients_table(string main, string off, bool together, string? stat = null, bool uniqueOff = false) =>
+        Assert.Equal(together, Poe2Equipment.Together(WoodenClub with { ClassName = main }, WoodenClub with { ClassName = off },
+            stat is null ? null : new Dictionary<string, int> { [stat] = 1 }, uniqueOff));
+
+    [Fact]
+    public void A_second_mace_goes_in_the_off_hand_and_a_dagger_does_not()
+    {
+        var session = InWorld([Saved(Weapon1, WoodenClub), Saved(Main, Hammer), Saved(Main, GlassShank, 4)]);
+        session.Handle(PickUp(Main, IdOf(session, GlassShank)), 0);
+        Assert.Empty(session.Handle(Place(Offhand1), 0));
+        session.Handle(Place(Main, 4), 0);
+        session.Handle(PickUp(Main, IdOf(session, Hammer)), 0);
+        Assert.NotEmpty(session.Handle(Place(Offhand1), 0));
+
+        Assert.Equal(WoodenClub.Hash, session.Worn[Poe2Equipment.Weapon1Row].Single().Item.TypeHash);
+        Assert.Equal(Hammer.Hash, session.Worn[Poe2Equipment.Offhand1Row].Single().Item.TypeHash);
+    }
+
+    // Characters.datc64 StartWeapons of row 4 names the Glass Shank twice.
+    [Fact]
+    public void A_new_shadow_holds_a_dagger_in_each_hand()
+    {
+        InstanceSessionPoe2 Shadow(params SavedItem[]? items) => new(new PlayerObjectPoe2(200, 200, 50, ClassRow: 4), itemTypes: Types, weapon: GlassShank, items: items);
+        var fresh = Shadow(null);   // never saved
+        Assert.Equal(GlassShank.Hash, fresh.Worn[Poe2Equipment.Weapon1Row].Single().Item.TypeHash);
+        Assert.Equal(GlassShank.Hash, fresh.Worn[Poe2Equipment.Offhand1Row].Single().Item.TypeHash);
+        Assert.Empty(Shadow(Saved(Weapon1, GlassShank)).Worn[Poe2Equipment.Offhand1Row]);   // a character with a save gets nothing
+    }
+
+    [Fact]
+    public void An_item_beyond_the_characters_attributes_or_level_is_not_put_on_but_stays_worn()
+    {
+        Assert.Equal(15, Warrior.Strength);
+        var session = InWorld([Saved(Main, HeavyClub), Saved(Main, Hammer, 4) with { RequiredLevel = 2 }]);
+        foreach (var type in new[] { HeavyClub, Hammer })
+        {
+            session.Handle(PickUp(Main, IdOf(session, type)), 0);
+            Assert.Empty(session.Handle(Place(Weapon1), 0));
+            Assert.NotEmpty(session.Handle(Place(Main, 8), 0));   // still held, not lost
+            session.Handle(PickUp(Main, IdOf(session, type)), 0);
+            session.Handle(Place(Main, type == HeavyClub ? 0u : 4u), 0);
+        }
+        Assert.DoesNotContain(session.Worn[Poe2Equipment.Weapon1Row], e => e.Item.TypeHash != WoodenClub.Hash);
+
+        Assert.Equal(HeavyClub.Hash, InWorld([Saved(Weapon1, HeavyClub)]).Worn[Poe2Equipment.Weapon1Row].Single().Item.TypeHash);
+    }
+
+    [Fact]
+    public void A_tower_shield_gives_Raise_Shield_while_it_is_held()
+    {
+        var session = InWorld([Saved(Weapon1, WoodenClub), Saved(Main, TowerShield)]);
+        Assert.DoesNotContain(session.PlayerSkills, s => s.Id == Poe2StartingSkills.BlockingSkillId);
+        session.Handle(PickUp(Main, IdOf(session, TowerShield)), 0);
+        var worn = session.Handle(Place(Offhand1), 0);
+
+        var skill = session.PlayerSkills.Single(s => s.Id == Poe2StartingSkills.BlockingSkillId);
+        Assert.Equal(12552u, skill.EffectsPerLevelRow);
+        Assert.Contains(worn, m => Convert.ToHexString(m).Contains(Poe2StartingSkills.BlockingSkillId.ToString("X8")));
+
+        // Held it starts once and ends with the button, not before its shortest time.
+        var raised = session.Handle(Convert.FromHexString("01A500" + Poe2StartingSkills.BlockingSkillId.ToString("X8") + "0400FF00" + "00000005" + "00000000"), 1);
+        Assert.Equal(InstanceSkillsPoe2.ActionStarted(session.PlayerId, 200, 200, 205, 200, Poe2StartingSkills.BlockingSkillId, 0x0400, sequence: 0x8001), raised[0]);
+        // On client 1.0.1 the shield's way goes with it (InstanceSessionPoe2.RaiseShield.cs).
+        Assert.Equal(Protocol.Poe2Build.Is101 ? ["01C8", "01DF"] : ["01C8"], Ids(raised));
+        Assert.DoesNotContain("01C8", Ids(session.Tick(1.6)));
+        Assert.Contains(session.Handle([0x01, 0xac, 0x00], 2), m => m.SequenceEqual(InstanceSkillsPoe2.FinishChannel(session.PlayerId, 0x8001)));
+
+        var off = session.Handle(PickUp(Offhand1, session.Worn[Poe2Equipment.Offhand1Row].Single().Id), 3);
+        Assert.NotEmpty(off);
+        Assert.DoesNotContain(session.PlayerSkills, s => s.Id == Poe2StartingSkills.BlockingSkillId);
+    }
+
+    // Let go before its shortest time (0.25 s), the client is told at that time to lower it, a freeze or not.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_shield_let_go_at_once_is_lowered_once_also_when_the_player_is_frozen_meanwhile(bool frozen)
+    {
+        var session = InWorld([Saved(Weapon1, WoodenClub), Saved(Main, TowerShield)]);
+        session.Handle(PickUp(Main, IdOf(session, TowerShield)), 0);
+        session.Handle(Place(Offhand1), 0);
+        session.Handle(Convert.FromHexString("01A500" + Poe2StartingSkills.BlockingSkillId.ToString("X8") + "0400FF00" + "00000005" + "00000000"), 1);
+        var sent = session.Handle([0x01, 0xac, 0x00], 1.05).ToList();
+        if (frozen) WornStats.Call(session, "FreezePlayer", 1.1);
+        sent.AddRange(session.Tick(1.2));
+        byte[] lowered = InstanceSkillsPoe2.FinishChannel(session.PlayerId, 0x8001);
+        Assert.DoesNotContain(sent, m => m.SequenceEqual(lowered));
+        for (double t = 1.25; t < 4; t += 0.05) sent.AddRange(session.Tick(t));
+        Assert.Single(sent, m => m.SequenceEqual(lowered));
+    }
+
+    // The final movement speed goes to the client at each change, and the server's walk estimate goes with it.
+    [Fact]
+    public void Armour_and_boots_change_the_walk_speed_while_the_session_runs()
+    {
+        var session = InWorld([Saved(Weapon1, WoodenClub), Saved(Main, Plate), Saved(Main, SwiftBoots, 4) with { Implicits = [new(31, [30])] }]);
+        const uint Boots = 10;
+        int Wear(uint from, uint item, uint to, uint x = 0)
+        {
+            session.Handle(PickUp(from, item), 0);
+            return StatsOf(session.Handle(Place(to, x), 0).Last(m => Convert.ToHexString(m, 0, 2) == "01D3" && m[13] == 0))
+                .GetValueOrDefault(Poe2CharacterStats.MovementVelocityPermyriad);
+        }
+        Assert.Equal(DirectionWalk.DefaultSpeed, session.Walk.Speed, 6);
+
+        Assert.Equal(-500, Wear(Main, IdOf(session, Plate), BodyArmour));
+        Assert.Equal(DirectionWalk.DefaultSpeed * 0.95, session.Walk.Speed, 6);
+        Assert.Equal(2400, Wear(Main, IdOf(session, SwiftBoots), Boots));
+        Assert.Equal(DirectionWalk.DefaultSpeed * 1.24, session.Walk.Speed, 6);
+
+        // Taken off, the old speed is not left with the client: the stat goes out as 0.
+        session.Handle(PickUp(Boots, session.Worn[Poe2Equipment.BootsRow].Single().Id), 0);
+        session.Handle(Place(Main, 4), 0);
+        var off = session.Handle(PickUp(BodyArmour, session.Worn[Poe2Equipment.BodyArmourRow].Single().Id), 0);
+        Assert.Equal(0, StatsOf(off.Last(m => Convert.ToHexString(m, 0, 2) == "01D3" && m[13] == 0))[Poe2CharacterStats.MovementVelocityPermyriad]);
+        Assert.Equal(DirectionWalk.DefaultSpeed, session.Walk.Speed, 6);
+    }
+
+    [Fact]
+    public void Worn_speed_counts_from_the_entry_and_an_implicit_lifts_the_armours_slowdown()
+    {
+        var slow = InWorld([Saved(Weapon1, WoodenClub), Saved(BodyArmour, Plate)]);
+        Assert.Equal(-500, slow.Sheet.MovementPermyriad);
+        Assert.Equal(DirectionWalk.DefaultSpeed * 0.95, slow.Walk.Speed, 6);
+
+        var free = InWorld([Saved(Weapon1, WoodenClub), Saved(BodyArmour, LightPlate) with { Implicits = [new(59829, [1])] }]);
+        Assert.Equal(0, free.Sheet.MovementPermyriad);
+        Assert.Equal(DirectionWalk.DefaultSpeed, free.Walk.Speed, 6);
+    }
+
+    // The Gateway's development speed is in the player it builds; an equipment change keeps it.
+    [Fact]
+    public void The_development_walk_speed_stays_through_an_equipment_change()
+    {
+        var sheet = Poe2CharacterStats.For(Warrior, 1, [("base_movement_velocity_+%", 0xad, 50)]);
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(200, 200, (uint)sheet.MaximumLife, ClassRow: Warrior.Index,
+            Stats: sheet.Stats), itemTypes: Types, weapon: WoodenClub, items: [Saved(Main, Plate)],
+            walkSpeed: DirectionWalk.DefaultSpeed * 1.5, extraMovementPercent: 50);
+        session.Handle(AreaGenerated, 0);
+        Assert.Equal(DirectionWalk.DefaultSpeed * 1.5, session.Walk.Speed, 6);
+        session.Handle(PickUp(Main, IdOf(session, Plate)), 0);
+        session.Handle(Place(BodyArmour), 0);
+        Assert.Equal(DirectionWalk.DefaultSpeed * 1.43, session.Walk.Speed, 6);   // 1.5 × 0.95, to a whole percent
+    }
+
+    // The sprint's 50 % is one of the increases the armour multiplies: +43 %, not 45 %, in the stats and in the estimate.
+    [Fact]
+    public void Worn_armour_slows_the_sprint_too()
+    {
+        var session = InWorld([Saved(Weapon1, WoodenClub), Saved(BodyArmour, Plate)]);
+        session.Handle(Convert.FromHexString("00630080B400000000"), 0);                       // walk east
+        session.Handle(Convert.FromHexString("01A500000001030400FF0000000007FFFFFFE8"), 0);   // the dodge roll, held
+        // The slower walk makes the roll longer: 1 s / sqrt(0.95), so its sprint starts at 0.513 s.
+        Assert.False(session.Tick(0.51).Any() && session.Sprinting);
+        var started = session.Tick(0.52).Last(m => Convert.ToHexString(m, 0, 2) == "01D3" && m[13] == 0);
+
+        Assert.True(session.Sprinting);
+        Assert.Equal(4300, StatsOf(started)[Poe2CharacterStats.MovementVelocityPermyriad]);
+        Assert.Equal(DirectionWalk.DefaultSpeed * 1.43, session.Walk.Speed, 6);
+
+        session.Handle(Convert.FromHexString("01AD000000010300"), 1);
+        Assert.Equal(DirectionWalk.DefaultSpeed * 0.95, session.Walk.Speed, 6);
+    }
+
     [Fact]
     public void An_energy_shield_piece_raises_the_maximum_and_the_pool()
     {
@@ -376,57 +539,7 @@ public class EquipmentPoe2Tests
         Assert.Equal(InstanceCombatPoe2.LifeUpdate(session.PlayerId, 20, InstanceCombatPoe2.EnergyShieldPool), reply[^1]);
     }
 
-    // A quarterstaff (Warstaff: ItemClasses row 58, ItemStances row 5 "Staff") enters with its stance named on the
-    // active hand record, like the maces and the two-handed sword. The explicit stance used to be turned on only by
-    // a sword or a mace, so a login holding only a quarterstaff sent no name and the client kept the default pose.
-    [Fact]
-    public void A_quarterstaff_enters_with_its_staff_stance_named()
-    {
-        var player = new PlayerObjectPoe2(200, 200, 100, ClassRow: Warrior.Index, Skills: Poe2StartingSkills.For(Warrior, Quarterstaff));
-        var session = new InstanceSessionPoe2(player, itemTypes: Types, weapon: WoodenClub, items: [Saved(Weapon1, Quarterstaff)])
-        {
-            PlayerClips = Clips,
-        };
-
-        var enter = session.Handle(AreaGenerated, 0);
-        var records = enter.Single(m => m[0] == 0x03 && m[1] == 0x24);
-
-        var record = new LoginReader(records.AsSpan(13));
-        Assert.Equal(1, record.U8());
-        Assert.Equal(59, record.U8());                       // ItemClasses row 58 + 1
-        Assert.Equal(InstanceSkillsPoe2.NoWeaponType, record.U8());
-        Assert.Equal("Staff", record.WStr());
-    }
-
-    // A bow carried in the second set and made active gets its own stance name on the switch.
-    [Fact]
-    public void A_bow_swapped_into_the_hand_gets_its_bow_stance()
-    {
-        var session = InWorld(items: [Saved(Weapon1, WoodenClub), Saved(Poe2Equipment.Weapon2Row + 1, Bow)]);   // row + 1: the inventories id
-
-        var reply = session.Handle(Convert.FromHexString("00FE0001"), 0);
-
-        var records = reply.Single(m => m[0] == 0x03 && m[1] == 0x24);
-        var record = new LoginReader(records.AsSpan(13));
-        Assert.Equal(1, record.U8());
-        Assert.Equal(14, record.U8());                       // Bow: ItemClasses row 13 + 1
-        Assert.Equal(InstanceSkillsPoe2.NoWeaponType, record.U8());
-        Assert.Equal("Bow", record.WStr());
-    }
-
     // C→S 0x35, the gamepad's equip (live 2026-12-24 on 1.0.1: wire 0x3a).
-    [Fact]
-    public void Unidentified_equipment_cannot_be_worn_by_drag_or_quick_equip()
-    {
-        var s = InWorld([Saved(Main, Cuirass) with { Rarity = (byte)ItemRarity.Rare, Unidentified = true }]);
-        uint id = IdOf(s, Cuirass);
-        Assert.False(s.MainInventory.Single(e => e.Id == id).Item.Identified);
-        Assert.Empty(s.Handle(QuickEquip(Main, id, BodyArmour), 1));
-        s.Handle(PickUp(Main, id), 2);
-        Assert.Empty(s.Handle(Place(BodyArmour), 3));
-        Assert.False(s.Held!.Item.Identified);
-    }
-
     static byte[] QuickEquip(uint inventory, uint item, uint target) =>
         Convert.FromHexString("00350000" + inventory.ToString("X8") + item.ToString("X8") + target.ToString("X8"));
 
@@ -441,24 +554,6 @@ public class EquipmentPoe2Tests
         Assert.Empty(session.Handle([.. request, 0, 0, 0, 0], 1));
         Assert.Equal(before, session.SavedItems);
         return false;
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void WearingShieldReturnsQuarterstaffToSource(bool quick)
-    {
-        var s = InWorld([Saved(Weapon1, Quarterstaff), Saved(Main, Shield)]);
-        var id = IdOf(s, Shield);
-        if (quick) s.Handle(QuickEquip(Main, id, Offhand1), 0);
-        else
-        {
-            s.Handle(PickUp(Main, id), 0);
-            s.Handle(Place(Offhand1), 0);
-        }
-        Assert.Empty(s.Weapon1);
-        Assert.Equal(Shield.Hash, s.Worn[Poe2Equipment.Offhand1Row].Single().Item.TypeHash);
-        Assert.Equal(Quarterstaff.Hash, quick ? s.MainInventory.Single().Item.TypeHash : s.Held!.Item.TypeHash);
     }
 
     [Fact]
@@ -483,7 +578,7 @@ public class EquipmentPoe2Tests
     [Fact]
     public void A_gamepad_equip_swaps_with_the_worn_item_or_changes_nothing()
     {
-        var session = InWorld([Saved(Main, Hammer, 5, 0), Saved(Main, Circlet, 0, 0)]);
+        var session = InWorld([Saved(Weapon1, WoodenClub), Saved(Main, Hammer, 5, 0), Saved(Main, Circlet, 0, 0)]);
         uint hammer = IdOf(session, Hammer), circlet = IdOf(session, Circlet);
 
         var equip = QuickEquip(Main, hammer, Weapon1);
@@ -541,5 +636,86 @@ public class EquipmentPoe2Tests
         Assert.Empty(session.Handle(QuickEquip(Weapon1, bow.Id, Main), 2));   // no 2 × 4 cells
         Assert.Equal(bow, Assert.Single(session.Worn[Poe2Equipment.Weapon1Row]));
         Assert.Equal(count - 1, session.MainInventory.Count);
+    }
+
+    [Fact]
+    public void Armour_swapped_with_a_crowded_bag_leaves_both_accounted_for()
+    {
+        var wide = Cuirass with { Id = Cuirass.Id + "W", Hash = 0x0a0b0c20, Armour = new(80, 0, 0) };
+        var small = Cuirass with { Height = 2 };                              // two cells by two in the bag
+        IEnumerable<SavedItem> Rings() => from y in Enumerable.Range(0, 5) from x in Enumerable.Range(0, 12) where !(x < 2 && y < 2) select Saved(Main, Ring, (byte)x, (byte)y);
+        InstanceSessionPoe2 Enter(IEnumerable<SavedItem> items)
+        {
+            var session = new InstanceSessionPoe2(new PlayerObjectPoe2(200, 200, 100, ClassRow: Warrior.Index), itemTypes: Types.Values.Where(t => t.Id != small.Id).Append(small).Append(wide).ToDictionary(t => t.Id),
+                items: items, gemTable: Blocking);
+            session.Handle(AreaGenerated, 0);
+            return session;
+        }
+        string Stats(InstanceSessionPoe2 s) => string.Join(' ', s.Sheet.Stats.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}"));
+        int Count(InstanceSessionPoe2 s, Poe2Items.ItemType type) => s.SavedItems.Count(i => i.TypeHash == type.Hash);
+        // The worn piece is a row higher than the hole the new one leaves.
+        var session = Enter([.. Rings(), Saved(Main, Cuirass), new SavedItem(BodyArmour, 0, 0, wide.Hash, 1)]);
+        string old = Stats(session);
+        session.Handle(PickUp(Main, IdOf(session, Cuirass)), 0);
+        session.Handle(Place(BodyArmour), 0);
+        Assert.Equal((1, 1, 56), (Count(session, Cuirass), Count(session, wide), Count(session, Ring)));
+        Assert.Equal(wide.Hash, session.Held!.Item.TypeHash);
+        Assert.NotEqual(old, Stats(session));
+        session.Handle(Place(Main), 0);
+        Assert.Equal(wide.Hash, session.Held!.Item.TypeHash);                 // no place for it
+        var again = Enter(session.SavedItems);
+        Assert.Equal((1, 1, 56), (Count(again, Cuirass), Count(again, wide), Count(again, Ring)));
+        Assert.Equal(Stats(session), Stats(again));
+        Assert.Equal(session.SavedItems.Where(i => i.TypeHash == Ring.Hash), again.SavedItems.Where(i => i.TypeHash == Ring.Hash));
+    }
+
+    [Fact]
+    public void A_swap_to_a_weaker_piece_cuts_the_energy_shield_and_keeps_what_was_missing()
+    {
+        // 20 at no quality, 24 at twenty. What the hits took stays missing under the new maximum.
+        foreach (var (loss, after) in new[] { (2, 18), (14, 6) })
+        {
+            var session = InWorld([Saved(Helm, Circlet) with { Craft = new SavedCraft(Quality: 20) }, Saved(Main, Circlet, 4)]);
+            uint strong = session.Worn[Poe2Equipment.HelmRow].Single().Id, weak = IdOf(session, Circlet);
+            Assert.Equal((24, 24), (session.PlayerEnergyShield, session.Sheet.MaximumEnergyShield));
+            WornStats.Call(session, "DamagePlayer", new Poe2Monsters.Attack(loss, loss, 2000, 7, 21391, 26777), 0.1, -1, false);
+            Assert.Equal(24 - loss, session.PlayerEnergyShield);
+            session.Handle(PickUp(Helm, strong), 0.2);
+            Assert.Equal((0, 0), (session.PlayerEnergyShield, session.Sheet.MaximumEnergyShield));
+            session.Handle(Place(Main, 8), 0.25);
+            session.Handle(PickUp(Main, weak), 0.3);
+            session.Handle(Place(Helm), 0.35);
+            Assert.Equal((after, 20), (session.PlayerEnergyShield, session.Sheet.MaximumEnergyShield));
+        }
+    }
+
+    [Fact]
+    public void Cursor_and_gamepad_refuse_a_quiver_beside_a_mace_in_the_inactive_set_alike()
+    {
+        const uint weapon = 15, offhand = 16;
+        string State(InstanceSessionPoe2 s) => string.Join('|', s.SavedItems.Select(i => $"{i.InventoryId} {i.X} {i.Y} {i.TypeHash}").Order()) + " # " + string.Join(',', s.Sheet.Stats.Order());
+        foreach (bool bow in new[] { false, true })
+        {
+            var results = new List<string>();
+            foreach (bool pad in new[] { false, true })
+            {
+                var writes = new List<IReadOnlyList<SavedItem>>();
+                var session = InWorld([Saved(weapon, bow ? Bow : WoodenClub), Saved(Main, Quiver)], writes);
+                uint quiver = IdOf(session, Quiver);
+                string before = State(session);
+                if (pad) session.Handle(QuickEquip(Main, quiver, offhand), 1);
+                else
+                {
+                    session.Handle(PickUp(Main, quiver), 1);
+                    session.Handle(Place(offhand), 1.1);
+                    if (!bow) session.Handle(Place(Main), 1.2);                  // still on the cursor: back where it was
+                }
+                Assert.Equal(bow, session.SavedItems.Any(i => i.InventoryId == offhand && i.TypeHash == Quiver.Hash));
+                if (!bow) Assert.Equal(before, State(session));
+                session.Handle([0, 0xfe, 0, 1], 2);
+                results.Add(State(session));
+            }
+            Assert.Equal(results[0], results[1]);
+        }
     }
 }

@@ -89,6 +89,46 @@ public class PlayerAttackTimePoe2Tests
         Assert.Equal(11, Stat(dual, Poe2AttackTime.OffHandMaximumAttackDistanceStat));
     }
 
+    // The added attack time is part of the base the speed divides (1.0: 0x1427110c0), for the server and in the record.
+    [Fact]
+    public void The_added_attack_time_is_sped_up_with_the_weapons()
+    {
+        if (!Poe2Build.Is100) return;
+        Assert.Equal(1.0, AttacksPoe2.AttackSeconds(800, new(700, 0, [], AttackSpeed: 50)), 6);        // not 0.8 / 1.5 + 0.7 = 1.233
+        Assert.Equal(0.725, AttacksPoe2.AttackSeconds(1000, new(450, 0, [], AttackSpeed: 100)), 6);    // not 0.95
+        Assert.Equal(1.5, AttacksPoe2.AttackSeconds(800, new(700, 0, [])), 6);                         // without speed as before
+
+        var gem = Boneshatter with { Levels = [new Poe2Gems.Level(1, 10, [11], new Poe2Gems.Combat(450, 0, [new(0, 0)], AttackSpeed: -40))] };
+        var skill = InstanceGemsPoe2.Skill(gem, 1, 0, new(Poe2StartingSkills.MainHandStats(Poe2Classes.Of(CharacterClass.Warrior), Weapon(690, 13), Weapon(645, 11)), 0x40))!;
+        Assert.Equal(690 + 450, Stat(skill, Poe2AttackTime.MainHandTotalBaseAttackDurationStat));
+        Assert.Equal(645 + 450, Stat(skill, Poe2AttackTime.OffHandTotalBaseAttackDurationStat));
+        Assert.Equal(690, Stat(skill, Poe2StartingSkills.MainHandBaseWeaponAttackDurationMs));         // the weapon's own stays
+        Assert.Equal(690, AttackPoe2.Of(skill)!.AttackMs);
+    }
+
+    // A weapon in each hand: the client's panel shows the average of both (hundred_times_average_damage_per_hit 0x14275bfb0). 5 to 10
+    // and 21 to 30: 7.5 and 25.5, on average 16.5; 700 and 801 ms: 751 ms, 1.33 a second; 16.5 x 1.33 = 21.945 a second.
+    [Fact]
+    public void The_panels_average_is_of_both_hands()
+    {
+        if (!Poe2Build.Is100) return;
+        var row = Poe2Classes.Of(CharacterClass.Warrior);
+        var off = Weapon(801, 11) with { Weapon = new Poe2Items.WeaponValues(21, 30, 801, 11, 500) };
+        int[] Panel(Poe2Items.ItemType? other, SkillModifiers? m = null)
+        {
+            var stats = Poe2StartingSkills.MainHandStats(row, Weapon(700, 13), other);
+            var d = (m is null ? stats : InstanceGemsPoe2.SupportedStats(stats, m)!).ToDictionary(s => s.Key, s => s.Value);
+            return [d[Poe2StartingSkills.DisplayHundredTimesDamagePerSkillUse], d[Poe2StartingSkills.HundredTimesAttacksPerSecond], d[Poe2StartingSkills.HundredTimesDamagePerSecond]];
+        }
+        Assert.Equal([1650, 133, 2194], Panel(off));
+        Assert.Equal([750, 142, 1065], Panel(null));
+        // Twice the damage by a support: 10 to 20 and 42 to 60, 15 and 51, on average 33.
+        var twice = new SkillModifiers();
+        twice.More.Add(new DamageMore(100));
+        twice.Applied.Add(1);
+        Assert.Equal([3300, 133, 4389], Panel(off, twice));
+    }
+
     [Fact]
     public void A_shield_gives_no_off_hand_timing()
     {
@@ -162,5 +202,25 @@ public class PlayerAttackTimePoe2Tests
         // A faster off hand: the b swing's contact differs; which part plays is not known, so it is a gap.
         var (_, differs) = Dual.Contact(str, "MeleePlayer", 0, 0, 0.69, h => h == Poe2AttackTime.HandTag.Off ? 0.645 : 0.69);
         Assert.Contains("differently", differs);
+    }
+
+    [Fact]
+    public void The_attack_after_a_swap_to_a_shield_is_timed_as_a_fresh_one()
+    {
+        if (!PresetWorldPoe2.Ready) return;
+        string mace = SkillsWestWorldPoe2.Base(5), shield = PresetWorldPoe2.Items.Values.Where(t => t.ClassName is "Shield" or "Shields" or "Buckler" && t.Block > 0).OrderBy(t => t.Row).First().Id;
+        double Attack(InstanceSessionPoe2 s, double at, double until) =>
+            Math.Round(Assert.Single(WarriorWorldPoe2.Hits(s, at, until, 1, target: 0)).At - at, 4);
+        InstanceSessionPoe2 With(params string[] wear) => WarriorWorldPoe2.Fight("BoneshatterPlayer", 1, 0, [SkillsWestWorldPoe2.Still(206, 200)], wear: wear);
+        var fresh = With(mace, shield);
+        double expected = Attack(fresh, 1, 4);
+        Assert.Equal(expected, Attack(fresh, 4, 7));
+        double dual = Attack(With(mace, mace), 1, 4);
+        // The swap comes between two uses of the skill, the second right behind the first.
+        var s = With(mace, mace);
+        Assert.Equal(dual, Attack(s, 1, 2.5));
+        Assert.True(s.Arrange("wear", 2.5, mace + " + " + shield).Result.Ok);
+        Assert.Equal(expected, Attack(s, 2.52, 4));
+        Assert.Equal(expected, Attack(s, 4, 7));
     }
 }

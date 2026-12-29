@@ -49,7 +49,7 @@ public class InstancePassivesPoe2Tests
 
     // The base list and the two weapon-set lists (InstanceCombatPoe2.PlayerStatsUpdate).
     static byte[][] Stats(params (ushort Node, ushort Choice)[] allocations) =>
-        [.. InstanceCombatPoe2.PlayerStatsUpdate(Player, Poe2CharacterStats.For(Warrior, 1, Nodes.Modifiers(allocations)).Stats)];
+        [.. InstanceCombatPoe2.PlayerStatsUpdate(Player, [.. Poe2CharacterStats.For(Warrior, 1, Nodes.Modifiers(allocations)).Stats, .. QuiverPoe2Tests.EmptyHands])];
 
     static byte[] Gold(uint amount) => InstancePassivesPoe2.Gold(amount);
 
@@ -240,6 +240,19 @@ public class InstancePassivesPoe2Tests
         Assert.Contains(Gold(40), entering);
     }
 
+    // The client's HUD looks at the tree while it handles enter area (0x23): a tree sent later is seen as empty, and a
+    // character above level 7 gets the "no passive skills allocated" notice (live 2026-12-10).
+    [Fact]
+    public void The_tree_is_sent_before_enter_area()
+    {
+        var entering = InWorld(1, passives: [Poe2Passives.Encode(Attribute, Strength)]).EnterWorld().ToList();
+
+        static ushort Id(byte[] m) => (ushort)(m[0] << 8 | m[1]);
+        int tree = entering.FindIndex(m => Id(m) == InstancePassivesPoe2.CharacterPassivesId);
+        int area = entering.FindIndex(m => Id(m) == InstanceProtocolPoe2.EnterAreaId);
+        Assert.InRange(tree, 0, area - 1);
+    }
+
     [Fact]
     public void The_points_come_from_the_level_and_the_quests()
     {
@@ -329,5 +342,29 @@ public class InstancePassivesPoe2Tests
     {
         Assert.Equal(Poe2CharacterStats.For(Warrior, 3), Poe2CharacterStats.For(Warrior, 3, []));
         Assert.Null(Poe2CharacterStats.For(Warrior, 3, []).Extra);
+    }
+
+    [Theory]
+    [InlineData(30, false)]
+    [InlineData(37, false)]
+    [InlineData(38, true)]
+    public void A_full_refund_after_a_level_costs_the_new_levels_price(uint gold, bool paid)
+    {
+        var variety = new Poe2Monsters.Variety("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", 1736, [.. MonsterObjectPoe2.BaseComponents], ExperienceMultiplier: 100);
+        var zombie = new Poe2Monster(variety.Id, 1736, 2, new MonsterObjectPoe2(210, 200, 1, MonsterObjectPoe2.BaseComponents), variety, new Poe2Monsters.LevelStats(2, 1, 0, 50, 0, 0, 0));
+        var saved = new List<IReadOnlyCollection<int>>();
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: 6), monsters: [zombie], random: new Random(1),
+            onPassives: saved.Add, questPassivePoints: 2, passiveNodes: Nodes, gold: gold, levelStarts: [0, 30, 1000]);
+        session.Handle(AreaGenerated, 0);
+        session.Handle(Allocate(MeleeDamage), 0);
+        session.Handle(Allocate(Attribute, Strength), 0);
+        _ = session.DamageMonsterQuietly(0, 1, 1).Count();
+        Assert.Equal(2, session.Level);
+        uint before = session.Gold;
+        int writes = saved.Count, nodes = session.Passives.Count, points = session.PassivePointsLeft;
+        session.Handle(RefundAll, 2);                          // 2 x 19 now, 2 x 15 at level 1
+        if (paid) Assert.Equal((before - 38, 0, points + 2), (session.Gold, session.Passives.Count, session.PassivePointsLeft));
+        else Assert.Equal((before, 2, points, writes), (session.Gold, session.Passives.Count, session.PassivePointsLeft, saved.Count));
+        Assert.Equal(2, nodes);
     }
 }

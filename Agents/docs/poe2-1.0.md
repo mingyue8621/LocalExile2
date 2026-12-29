@@ -1,32 +1,53 @@
-# PoE2 1.0 and 1.0.1 development
+# PoE2 1.0.1 development
 
-The default PoE2 profile on main is **1.0**. Set `Game_POE2_BUILD=1.0.1` explicitly for the 1.0.1 inventory layout, gamepad controls and skill data.
-The [0.5.5 release](https://github.com/Ehco/LocalExile2/releases/tag/v0.5.5) is archived for older installations.
+The default profile on main is **1.0.1**, for the client everybody works on: [Steam build 27643583](../ClientBuild.md). Notes below that name build 27491293 are of 1.0.
+The [0.5.5 release](https://github.com/Ehco/ExileX2/releases/tag/v0.5.5) is archived for older installations.
 Use separate data directories and disposable saves for each build. Keep the 0.5.5 checkout for regenerating its data.
 
 ## What this branch includes
 
-- The corrected [0.5.5 release commit](https://github.com/Ehco/LocalExile2/commit/d89dac53bb497819fa11606cd73f6fd51a1a772b), including the inventory and stash fixes and [@fdarkam's early port](https://github.com/Ehco/LocalExile2/pull/1).
+- The corrected [0.5.5 release commit](https://github.com/Ehco/ExileX2/commit/d89dac53bb497819fa11606cd73f6fd51a1a772b), including the inventory and stash fixes and [@fdarkam's early port](https://github.com/Ehco/ExileX2/pull/1).
 - [@sealils](https://github.com/sealils/LocalExile2/tree/49d4914c4825b6070fb9654db6052d138ce8591e) contributed PR #5 and the following 224 commits covering simulation, bosses, combat, areas and progression. The merge retains that history.
 - [@overabstractor](https://github.com/overabstractor/LocalExile2/tree/c70a7e49c576598fd641d34f2182122f5e1f7e7f) contributed the 1.0 message mappings, layouts, stat changes, terrain variant and data tools used here. Their fork covers Steam builds 27347227 and 27353744. This branch leaves out viewer integration, automatic pickup, automatic ground cleanup and the client preparation package.
 
 Both servers run PoE2 only. Leave `Game_CLIENT` unset or set it to `poe2`.
 Keep `Game_BIND` on loopback. Local sessions share a development identity.
-An unset `Game_POE2_BUILD`, `1.0` and `1.0.0` select 1.0. Use `0.5.5` only for legacy tests.
+An unset `Game_POE2_BUILD` and `1.0.1` select 1.0.1. `1.0` selects the older build, which is no longer tested. Use `0.5.5` only for legacy tests.
 Leave `Game_POE2_ID_SHIFTS` unset to use the built-in mapping. Both servers print the selected profile at startup.
 If using a custom `Game_GATEWAY_PORT`, set it in both environments so the login assignment matches the listener.
 
+Both servers write their log from a thread of its own, whole and in order, so a slow console or disk does not hold up the
+game. It is written as soon as something waits and, when the server ends by itself or by an unhandled exception, to the
+last line. A server killed from outside can lose what was logged since the last write, normally the lines of about the last
+millisecond (more when the PC is overloaded). `Game_LOG_QUEUE=0` writes each line before the server goes on; a kill then loses none.
+
+`Game_POE2_KEPT_CHECK=16` compares every 16th value that the server keeps from one use of a skill to the next (the supports'
+modifiers, combat and weapon values, the nodes' and jewels' stats, the offence stats) with one made anew, `1` each. The log
+then says `kept-check: N compared, M different` every ten seconds while values are compared, and shows each new difference. It is off without the
+switch, costs time, and changes nothing in the game.
+
+When the PC's memory is nearly full, the .NET runtime stops the whole server for a full garbage collection, over 100 ms, soon after an
+area was loaded. The server therefore makes that collection itself before a character's first frame, only when nobody else plays and
+only when memory is that short. `Game_POE2_REST_COLLECTION=0` turns it off.
+
+`Game_POE2_BEAT_LOG=1` measures the server's beat in the frame loop itself. Every ten seconds the log gets the share of beats sent
+30 to 37 ms after the one before and up to five of the worst others, each with how late it started, its tick, its sending, the
+player's due work before it and the garbage collection's pause. Messages between two beats (hits at their own time, answers to the
+client) are no beats; counting them from the log's lines makes the beat look less even than it is.
+
 ## Renly and moving attacks
 
-This release adapts [osmnbtrclk’s PR #8](https://github.com/Ehco/LocalExile2/pull/8) to the Echo build.
+This release adapts [osmnbtrclk’s PR #8](https://github.com/Ehco/ExileX2/pull/8) to the Echo build.
 
 - After the Miller quest, choose Renly's reward and place it in an empty backpack cell. The 1.0 client
   uses the same message for reward picks and vendor purchases. The server assigns fresh item IDs across
   windows so a delayed reward click cannot spend gold at the next shop.
 - Hold a direction and fire a bow or use Lightning Arrow. The server continues walking during a ranged
   basic attack or a skill marked `UsableWhileMoving`. Turning or stopping preserves the pending shot.
-  Explicit movement restrictions take priority. The server still estimates full walk speed between
-  position reports, so individual attack slowdowns can cause differences.
+  Explicit movement restrictions take priority. An action's own slowdown is applied as the client
+  does (`Poe2ActionPace`: a bow shot walks at 30 % until half of its clip, reached and left by 160 % a second).
+  The client takes the slowdown from the skill's record only, so the record carries its four stats
+  (`Poe2SkillRecordStats.PlayerPaceStats`), and the server slows the walk by the record. Cyclone is slowed until its channel is finished.
 - The optional movement helper recognizes the older four-site layouts and the six-site layout on
   Steam build 27491293. The two additional changes address action snapback and the weapon stance after
   area travel. The server never runs this helper automatically. Its `--check` mode is read-only.
@@ -117,7 +138,7 @@ stat checks. These checks do not measure rendered effects or final tick rounding
 
 ## Reproduce the offline tests
 
-Use the [offline checks](../GettingStarted.md#offline-checks) from a clean checkout. The contributor queue and proof for individual checks are in the [feature tracker](https://ehco.github.io/LocalExile2/).
+Use the [offline checks](../GettingStarted.md#offline-checks) from a clean checkout. The contributor queue and proof for individual checks are in the [feature tracker](https://ehco.github.io/ExileX2/).
 
 The [build compatibility matrix](poe2-compatibility.md) lists dated results and untested cases for each Steam build.
 The [v1.0.6 test report](../releases/v1.0.6.md#verification) separates offline tests,
@@ -143,6 +164,7 @@ the double's attacks and their contact times, Cyclone release, weapon changes an
 An empty weight list gives each biome weight 100. A short list gives omitted entries weight zero.
 If a biome has no candidates, the Atlas draws from maps with a positive weight elsewhere. If none qualify, only
 the hub remains. Missing or invalid tier levels fall back to 64 plus the tier unless a valid row exists.
+A table that is cut or whose lists or strings point outside it is refused, and the Gateway starts without the endgame.
 
 The Bejewelled base implicit selects jewel sockets. A new Primordial Blade has two. To exercise the server path,
 pick up a jewel, place it in an empty socket, and remove it with the cursor empty. On build 27491293, the socket
@@ -150,26 +172,17 @@ panel sends **put** as code `0x39` (wire `0x3e`, 18 bytes) and **take** as code 
 `InstanceGemsPoe2.ReadSocketClick` reverses the legacy socket directions for 1.0. Grid pickup and placement
 remain code `0x2a` and `0x2c` (1.0 wire `0x2f` and `0x31`).
 
-For a skill gem round trip, take the gem from inventory 63, place it in the bag, pick it up again
-and return it to a different slot. Check that the skill reappears and its supports stay attached.
-Inventory item IDs are local to their inventory. A bag ID matching a panel item must not redirect
-the drop. A click on an existing support socket still requires a support gem.
-The server also accepts a `0x61` drag with the held gem's hash, current cursor ID and item ID,
-and a valid (slot, 0) target. This cursor form is covered by synthetic tests and still needs live
-confirmation. Socket-bearing gems use the documented client default 7 at SkillGem +0x38 on 1.0.
+The Sockets component's byte per socket is `kind << 1 | filled` (reader `0x1429101ff`). The kind says what the client
+lets into the socket; its test `0x14290f9b0` runs before it sends **put**, and a refused click sends nothing:
 
-For support engraving, 1.0 also sends `0x61` with the chosen support hash, source inventory and
-uncut item ID, then inventory 63, the host skill item's current ID, `ff` and the zero-based socket.
-The host ID changes after each successful edit. Check the crafting tier, compatibility, duplicate
-support and socket availability before spending one uncut gem. A stale host or occupied socket
-must leave the source intact. A target of `0, 0, ff, ff` engraves into the bag instead.
+| Kind | Takes | Sent for |
+| --- | --- | --- |
+| 1 | support gems | skill gems, a weapon's granted skill (`Poe2Items.SupportSocketColour`) |
+| 2 | jewels | Bejewelled bases (`Poe2Items.JewelSocketColour`) |
+| 3 | runes, soul cores, idols | every other weapon and armour (`Poe2Crafting.AugmentSocketColour`) |
 
-Socketed supports use the same SkillGem +0x38 default as the host. Loose supports retain the
-inventory value 0. Check the icon separately from the Actor support references and damage.
-With Combo Finisher I and Lightning Attunement on Falling Thunder, land six basic melee strikes
-before using the slam. The skill record carries the required and current counts and stacking flag
-(1.0 Stats keys 19180, 20045, 20046). A successful use resets its counter. The threshold and
-damage bonus come from supports.json. Idle combo decay is not modeled.
+The skill panel (`0x140c01390`) and the gem cutting window with a chosen skill gem (`0x140b84510`) both ask it through
+`0x14213dc10`.
 
 After the route byte, both socket requests carry the inventory ID, item ID and zero-based socket index.
 The third byte from the end (`m[^3]`) selects the host's own sockets (`0xff`) or an inherent skill's support
@@ -178,10 +191,20 @@ fresh item ID, updates the cursor and refreshes equipped stats. A refused click 
 `SavedCraft.Sockets` still holds type hashes with zero for an empty socket. `SavedCraft.Jewels` stores full jewel
 records by socket index, preserving mods, item level, corruption and names across reloads.
 
-For a rune or soul core, use the normal item-on-item request (`0x8f`). The crafting rules check `crafting.json`
+A socketed jewel, augment or support whose item type, jewel class or unique the loaded data lacks stays with its socket
+(`ItemSocket.Kept`). The client is sent an empty socket, it gives no bonus, and nothing can be put there or put over it. The
+save keeps its hash and record, so it is back once the data has it again. A loose gem with such a socket is refused by the
+skill slots. A gem in a skill slot, or a support in it, whose item type alone is missing stays in play and keeps its quality,
+corruption and sockets. Selling, disenchanting or destroying the host still takes everything in it.
+
+A rune, soul core or idol is picked up with a left click and goes into the socket that is left-clicked, in the backpack
+or worn (`0x140513f20`; **put**, one per click from a held stack). The client refuses it by itself on an unidentified item,
+on a class, unique, jewellery or corrupted item the augment does not allow, over the same augment and over a socket-bound
+one. It asks first when the socket is taken or the augment is socket-bound. Augments are replaced, never taken out. The
+server applies the same rules, and still answers the item-on-item request (`0x8f`), which names no socket. The crafting rules check `crafting.json`
 first. When that table lacks the core, the server can use the effects and jewellery flag from `item-types.json`
 to fill a compatible empty augment socket. Only the full crafting table records whether a core fits unique items,
-so the fallback excludes uniques. Both paths reject Bejewelled bases.
+or corrupted and sanctified ones, so the fallback excludes them. Both paths reject Bejewelled bases.
 
 Build 27491293 has 95 essences with 180 class rows. A row with a text of its own is a special effect, not a guaranteed
 modifier, and the server refuses it before anything changes, even when the row names a modifier:
@@ -209,38 +232,36 @@ simulated sessions. Live portal travel still needs verification.
 
 ## Generate a private trial dataset
 
-The staged generator supports **1.0** and **1.0.1**. It needs a locally installed Steam copy, Python 3,
+The staged generator reads the [frozen client build](../ClientBuild.md), 1.0.1. It needs a local Steam copy of it, Python 3,
 Node.js with npm and .NET 10. For a non-default Steam library, pass `--bundles` with the path to its `Bundles2` directory.
 Run the following from the repository root.
 
 ```powershell
-$env:Game_POE2_BUILD = '1.0'
+$env:Game_POE2_BUILD = '1.0.1'
 dotnet build scripts/re/poe2/steamdump/SteamDump.csproj -c Release
 dotnet build scripts/re/levelgen/LevelGen.csproj -c Release
 npm ci --prefix Tools/ooz --ignore-scripts --no-audit --no-fund
 python -B scripts/re/poe2/install_data.py --check
-python -B scripts/re/poe2/install_data.py --stage artifacts/poe2-trial
+python -B scripts/re/poe2/install_data.py --stage artifacts/poe2-trial --later-acts --endgame --client-tables
 ```
 
-For **1.0.1**, use a matching installation. Build the same tools and install the same dependencies as above, then replace the profile and generator commands with these.
+The Clearfell route alone does without the last three options. The other private Gateway tests need `--later-acts` and
+`--client-tables`, and `ObjectLayoutsPoe2Tests` also `--endgame`, for the maps' monsters.
 
-```powershell
-$env:Game_POE2_BUILD = '1.0.1'
-python -B scripts/re/poe2/install_data.py --check
-if ($LASTEXITCODE) { throw 'Preflight failed' }
-python -B scripts/re/poe2/install_data.py --stage artifacts/trial-101
-if ($LASTEXITCODE) { throw 'Stage generation failed' }
-python -B scripts/re/poe2/install_data.py --verify artifacts/trial-101
-if ($LASTEXITCODE) { throw 'Stage verification failed' }
-```
-
-Keep the profile set for tests and both servers. Use `artifacts/trial-101` in place of `artifacts/poe2-trial` in the route examples. For the full suite below use the same 1.0.1 setting and a new folder such as `artifacts/full-101` throughout. A manifest for the other profile will fail verification. Setting the variable alone cannot convert a dataset.
+Keep the profile the same for the generator, the tests and both servers. A manifest of another profile fails verification. Setting the variable alone cannot convert a dataset.
 
 The generator defaults to a fresh directory under `artifacts/`. It writes a manifest with the Steam build and filenames,
 logs for each stage, and a private `data/` tree. Use `--stage` for a specific new directory. An existing destination
 is rejected. Nothing is installed over active data. Only use output from a completed run with `partial` set to
 `false`. Keep the generated files out of Git. During staging the generator ignores `QUEST_OBJECTS_OUT`,
 so a standalone output override cannot overwrite an existing quest catalogue.
+
+The data holds `poe2/stage.json`: the profile, the Steam build, and the SHA-256 of `Bundles2/_.index.bin` and of every
+generated file. It is copied with the data, and the Gateway compares it at its start with the client files it opens
+(`Program.Poe2Stage.cs`), in one line beginning `poe2 data:`. `ERROR` is data from other client files, after a Steam
+update for example. `WARNING` names files written again by a single script since, or gone. Data without the file, from a stage made
+before 2026-12-26, is "not known". Nothing stops the server; the bot's runner reports both as a warning. `uniques.json`
+is not covered, for the stage does not write it. Tests: `DataStagePoe2Tests`, `test_install_data.py`.
 
 The last step, `client_constants`, reads the 64-byte table of the client's latency side channel from the program beside
 `Bundles2` (`Poe2LatencyAnswers.cs`). It runs for 1.0.1 only and is left out, with a note, when only the bundles are
@@ -249,7 +270,19 @@ works as before, but the client's F1 network graph climbs.
 
 On Steam build **27491293**, all 23 steps produced 27 JSON files. Build detection worked with `Game_POE2_BUILD` unset. The staged Clearfell round trip passed,
 and the seed-1 tile hashes for G1_town, G1_2 and G1_4 matched the values in the [level generation notes](re/011-level-generation.md).
-With `--later-acts --client-tables`, the generator produced 203 files in 26 steps. Regenerate older stages
+With `--later-acts --client-tables`, the generator now produces 209 files in 32 steps on the same build. The added files are
+`monster-weapons.json`, `bosses-late.json`, `mtx.json`, `mtx-bundles.json`, `mtx-looks.json` and `mystery-boxes.json`.
+Later steps are not in those counts: `side_stream` adds `side-stream.json` (for the answer to the client's heartbeat), `timeless_jewels` adds `timeless-jewels.json`, `arrow_looks` adds `arrow-looks.json` (the arrow the model holds beside a bow), and
+`monster_resistances` adds `monster-resistances.json` (what each monster type resists of itself).
+An `animation-clips.json` without `stanceActs` (what a monster's clips are after a change of stance) or `at` (where a clip's events are)
+works as before; for bosses that change stance run `animation_clips` and `voice_lines` again.
+The bundles and mystery boxes need the shop catalogue the client caches in
+`%LOCALAPPDATA%\Path of Exile 2\ShopData`, which is only read; without it the stage skips both files.
+Stages made before the monster projectile fix lack most ranged attacks. In 1.0 the projectile's table Id is only in
+`GrantedEffects.SkillID`; the `monster_projectile_variation` constant is gone from those skills. In the same way a skill's added
+attack time moved from the stat `total_attack_time_+_ms` to `GrantedEffectsPerLevel` column `_23`. The client
+adds it to the weapon's time before the attack speed (`0x1427110c0`), so the speed shortens it too; the server does the same and
+sends the sum in the skill record's `main_hand_total_base_attack_duration_ms` and its off hand's. Regenerate older stages
 in a new folder for the Riverbank checks. They require quest definitions and the updated weapon stances.
 
 On Steam build **27353744**, the first 17 steps completed and produced 21 JSON files, including 52 server-object types.
@@ -262,7 +295,7 @@ After building the tools above, generate a new stage with all optional inputs. O
 **27643583**, this produced 206 files in 28 steps. Run from the repository root.
 
 ```powershell
-$env:Game_POE2_BUILD = '1.0'
+$env:Game_POE2_BUILD = '1.0.1'
 python -B scripts/re/poe2/install_data.py --stage artifacts/full --later-acts --endgame --client-tables --late-bosses
 if ($LASTEXITCODE) { throw 'Stage generation failed' }
 python -B scripts/re/poe2/install_data.py --verify artifacts/full
@@ -317,26 +350,13 @@ lookup-only row in `mods.json` and cannot roll as a random affix.
 
 For the **full catalogue** instead, set `$env:POE2_UNIQUES_OUT` to a separate unused output path and run
 `python -B scripts/re/poe2/uniques.py`. This path fetches the poe2db index and one page per unique.
-Add `--offline` if those pages are already cached in `Tools/re/out/poe2db`. Clear the temporary
+On build 27491293 the import produced 515 uniques, 20 of whose mod lines matched no mod. Add `--offline` if those pages are already cached in `Tools/re/out/poe2db`. Clear the temporary
 `POE2_UNIQUES_OUT` and `POE2_CACHE` settings after generation.
 
 The Gateway reads `data/poe2/uniques.json` in its working directory. For a new test setup, copy the chosen
 catalogue there alongside the matching staged data before starting the server. Keep a populated catalogue
 intact when trying the one-item version in a separate setup. Run `python -B scripts/re/poe2/test_echo_catalog.py`
 to check the lookup and overwrite guards with synthetic tables.
-
-## Attack timing and skill effects
-
-Ground and monster attacks with AttackInPlace use the same stationary start
-flag for the client and the server. Per-part stats carry approach distance,
-combo selectors, animation overrides and effect delays. A numbered combo
-selector also works on the last swing when there is no final selector.
-
-Glacial Cascade launches on clip contact. Its spike count, spacing, radius
-growth and final rectangle use the gem sets. The last hit uses the secondary
-multiplier and consumes freeze on a successful hit. The interval between
-spikes is an estimate spread over the remaining recovery. Offline tests
-check hit order and footprint, not rendered frames.
 
 ## Spell effect duration
 
@@ -346,12 +366,6 @@ lifetime. The pulse interval and the orb hit cap stay independent. The duration 
 
 ## Compare quest and skill data with the client
 
-For Sorrow Among Stones, the cemetery's named mausoleum and tomb rooms
-lead to G1_8 and G1_9. Each entrance remains available for retreat. The
-boss room return is created when its guard dies, or at entry if the guard
-is absent. The cemetery uses BitterGuyPath_End for Lachlann when the
-layout has no mapboss point. The two key pieces still require pickup.
-
 Run the normal private stage with `--later-acts --client-tables` for a full data comparison.
 The first option adds monster varieties, packs and NPCs with their dialogue variants.
 NPC definitions come from the NPC and dialogue tables, including variants absent from
@@ -360,7 +374,15 @@ The second option adds `data/poe2/client-tables.json` and table files under
 `data/poe2/client-tables/`. The manifest records undecoded names separately.
 Keep these files private and install only a validated stage that matches the client.
 
+`--endgame` adds the endgame maps: `monster-varieties-endgame.json` and `monster-packs-endgame.json`, from the packs of
+each map's `EndgameMaps` row and the bosses of its `WorldAreas` row. The Gateway loads both with `Game_POE2_ENDGAME=1`;
+without them the maps are empty. With `--later-acts` or `--endgame` the six files made from the varieties (weapons, hit
+types, modifiers, skills, emerging, animation clips) are written a second time, once every variety is known. To write the
+two files alone, run `scripts/re/poe2/monster_varieties.py` with `POE2_ENDGAME=1`, then those six scripts.
+
 The Gateway loads quest definitions and their ordered stages from `quests.json`.
+QuestStates columns _13 and _14 are a stage's needed and forbidden league quest flags, by the client's ids (Finding the
+Forge: 4026, CraftingBenchToolsUsed): `leaguePresent` and `leagueMissing`.
 A session's QuestStage checks required and excluded flags without awarding progress.
 The client draws its tracker from the flags. SkillGems, GemEffects and GrantedEffects
 keep their original row numbers. The skill engine can resolve weapon grants by the
@@ -370,8 +392,8 @@ NPC action or skill mechanic.
 
 Use `Game_POE2_LATER_ACTS=1` on both processes. Enable `Game_POE2_QUEST_OBJECTS=1`,
 `Game_POE2_QUEST_TRAVEL=1`, `Game_POE2_BOSSES=1`, `Game_POE2_GEMS=1` and
-`Game_POE2_REWARD_WINDOW=1` on the Gateway. The optional `Game_POE2_LATER_OBJECTS=all`
-includes NPC component layouts without live verification. Leave proximity kill credit
+`Game_POE2_REWARD_WINDOW=1` on the Gateway. `Game_POE2_LATER_OBJECTS=live`
+would leave out the later NPCs whose component layout Act 1 lacks. Leave proximity kill credit
 off. With the local default seed, G4_8b uses 2 and G6_6_2 uses 3 to avoid overlap
 failures. G5_15 uses seed 2 for a route through Noble Terraces. The Cradle of the Nine
 (G5_13) needs in-area travel enabled (the default) to reach its arena. See the
@@ -387,26 +409,8 @@ six seconds without a new Strike resets progress. Changing supports resets that 
 
 The requirement and multiplier come from the equipped support. The timeout and weapon-set reset
 follow the Combo keyword. This covers the native gem attack path, including ground and targeted uses.
-It does not implement intrinsic combo skills, other supports that use combo, channel behaviours or a
-client counter display. Run the server regression with
+One counter serves it and the skills with a combo of their own ([gem mechanics](poe2-gem-mechanics.md)). Run the server regression with
 `dotnet test tests/GameServer.Core.Tests -c Release --filter FullyQualifiedName~ComboFinisherPoe2Tests`.
-
-## Shop data and stash affinities
-
-Use `install_data.py --shop` with a populated local PoE2 ShopData cache to stage
-`mtx.json`, `mtx-looks.json`, `mtx-bundles.json` and `mystery-boxes.json`. Check the generator logs for
-parts missing from the client tables. Unresolved bundles must not grant partial contents.
-Restart Auth and Gateway after installing the staged files. Keep all four files private.
-On 1.0 and 1.0.1 the looks table enables model updates and character previews by default.
-Use `Game_POE2_MTX_DRAW=0` to disable drawing. Check the gateway's cosmetics log for
-skin references on entry and after changing a skin. An equipped armour skin needs a base item.
-
-Test an affinity by selecting Gems on a purchased Gem tab, renaming it, and reconnecting.
-Assign Gems to another eligible personal tab and verify only the new owner has it.
-
-On login the gateway translates each inventory registration from code ID 223 to wire
-ID 236. Registrations are 14 bytes, or 22 when flag 0x08 adds a sub-stash key. Check
-re-entry with Map or Unique tabs and verify that every key survives translation.
 
 ## Support gem sockets
 
@@ -430,10 +434,8 @@ level 12 Witch with Echo and two Rubies in the main hand.
 | Save, restart the servers, log in again | Supports in sockets 3 and 5, both Rubies in the sword | Loaded from the save |
 | Take Efficiency I out after that | In the backpack | `0x3d`, one support in the record |
 
-The 1.0 socket UI selects SoulCoresSocketEmpty for code 3. The rune replacement check also
-tests for 3. Crafting and save restoration use this code (wire byte 6 empty, 7 occupied).
-The saved array still contains only item hashes. An earlier Rusted Cuirass trial showed no
-ring with either 3 or 4, so verify the actual click as well as the bytes on a returning character.
+On the same client a Rusted Cuirass with an empty augment socket showed no ring with code 3 or 4, and a rune could not
+be placed. What that socket needs is not known yet.
 
 A support in a skill slot keeps its quality and corruption. The character's gem list stores them in a second entry
 (`Poe2Gems.EncodeSupportState`), because the support's own 32-bit entry is full. The save format is unchanged: old saves
@@ -459,7 +461,9 @@ Melee animation variant. Ordinary attack combo order is still estimated.
 Rolling Slam checks the player's walkable cells through the last contact and sends one
 stationary direction at recovery. A new movement command supersedes the pending stop.
 For a live check, aim into a wall, release, then click along the wall during recovery.
-The carry distance remains an estimate. See AreaAttackPoe2Tests for the offline cases.
+The carry distance is the clip's own way at the attack's speed (about 13 cells), as in two recorded
+uses. That his slams also hit what he has rolled past is inferred. See AreaAttackPoe2Tests and
+ClipMovesPoe2Tests for the offline cases.
 
 In click-to-move mode, select Move on the skill bar and bind it to the left mouse button.
 The server lists the built-in Move action on entry, stores the binding across areas and
@@ -468,6 +472,28 @@ Long clicks refresh their direction after eight cells. Short clicks aim at the t
 cell. Switching to direction input keeps the position reached during the click.
 The existing direction controls remain available. The packed slot value uses 0xff2909
 for Move so its wire id 0x20002909 fits the existing 24-bit skill field.
+
+## Characters from 0.5.5
+
+BaseItemTypes rows moved in 1.0: of the 1188 gem rows of 0.5.5, 934 name another gem and 248 none. The item hash
+(HASH32 of the Id) is the same in both, so `Character.SkillGems` keeps gems by hash. The older `Character.Gems`, by row,
+is never changed any more. When Auth starts, `SqliteAccountStore.NameGems` fills `SkillGems` for characters without it:
+
+- An item record without the `GemExperience` key was last written before the server knew 1.0: its rows are 0.5.5's
+  (`Poe2GemRows055`).
+- Otherwise a row that is no gem of its kind in one of the two tables rules that build out.
+- When nothing decides, the character is left alone, its rows are read as the loaded data's, and Auth logs it.
+
+1.0 has 278 of the 2699 mods of 0.5.5 no more, and the client stops on an unknown one. Such mods, enchants and implicits
+are not sent or counted, but stay in the item's record (`KeptMods`). A rare without a known mod shows as a normal
+item and is still saved as the rare. What the official game does with these items is not known.
+Gems, item types and uniques that the loaded data lacks are kept aside and saved again. If the place of an item, a worn
+item, a tree jewel, a flask or a charm was filled meanwhile, it comes back in the backpack, or stays aside while that is
+full. A stash item takes a free cell of a stash tab. A skill gem whose slot was filled comes back in the backpack with its
+supports, a support whose socket was filled alone, on entering and while there is room (ours). The save names the gem that
+a support kept aside belongs to (`Host`), so another gem in the slot never gets it.
+
+The starting weapon and flasks go only to a character whose items were never saved (`Items` null).
 
 ## A held stack across a reconnect
 
@@ -497,7 +523,7 @@ Campaign login restores saved gems only, including after travel or removing the 
 Movement, dodge and the equipped weapon's attacks remain available. After MillerDefeated,
 Renly offers one level 1 SkillGemUncutQuest1. Cutting it grants the chosen skill.
 Characters.StartSkillGem and the uncut test grant apply only outside campaign mode.
-Existing saved gems have no provenance and are preserved.
+Existing saved gems have no provenance and are preserved ([their rows](#characters-from-055)).
 
 Upgrading a socketed skill requires a row for the exact base level of the uncut gem.
 If that row is missing, both gems and the linked supports stay in place. Equipment
@@ -508,19 +534,134 @@ shows the total and "+1 Level from Global Modifiers". Worn items' and passives' 
 sheet (`Poe2GemLevelStats`, keys from the GemTags client table), and the skill record counts them by the same tags.
 The stats of corrupted gems (`corrupted_skill_gem_level_+`, `corrupted_spell_skill_gem_level_+`) are neither sent nor counted.
 The campaign exit and town portal require MillerDefeated with bosses enabled. Rejoining
-before the kill returns to the Riverbank. Characters with camp progress retain camp entry.
+before the kill returns to the Riverbank. Characters with camp progress and no saved area retain camp entry.
 Riverbank entry grants SamuelDyingWords for TheMiller stage 6 until the opening cinematic
-is implemented. For the wounded man, stage with `--later-acts`, set `Game_POE2_LATER_ACTS=1`
-on both servers and enable `Game_POE2_QUEST_OBJECTS=1` and `Game_POE2_LATER_OBJECTS=all`
-on Gateway. The default filter excludes his unverified layout on build 27491293.
-He uses the spare default2 marker in the intro room. His interaction sets SamuelZombieAttackSeen.
-The exact cinematic placement and synchronized stabbing animation remain unverified.
+is implemented.
+
+The wounded man (TutorialNPCZombie) needs only `Game_POE2_QUEST_OBJECTS=1`. He is the one object of the
+tile that entrance_intro.arm asks for with its `intro_feature` slot:
+`Art/Models/Terrain/Woods/Tiles/MudStreambank/ZombieIntroFeature.tmd`, cell (7, 18), angle -1.77948, his back to
+the tile's rock. That is 153 to 175 cells from the start and before TutorialBlocker1 on seeds 1 to 50.
+His option calls the server's `StabSequence`, which the client files do not hold. Sent from their values
+(`Poe2WoundedMan`): SamuelZombieAttackSeen sets his `active` and `disabled` to 1 in place, so his
+`intro_01` and the attached zombie's play; the player is put at his locator `player` (0x1dd) and held 6 s in
+IntroZombieStab, Animation row 797 (0x1fc). Meanwhile neither hits nor damage over time reach the player
+(`InScene`): BuffDefinitions 6 `grace_period` ("You can't be damaged") and 7 `cutscene_grace_period` hold
+base_cannot_be_damaged, but no file says which of them, if any, this scene has; his .ot only interrupts the player
+and holds no monsters. Monsters still come and swing. Who enters later finds him dead and not targetable. Not seen live.
+The hint "Talk to the wounded man" is a tutorial of its own (vtable 0x143660300), not FirstWeaponTutorial. It ends only
+with the quest flag CompletedFirstNPCTutorial, which the client never reports with 0x23d. Without the flag the hint came
+back after a resurrection. The server sets it with SamuelZombieAttackSeen, also at entry (`Poe2QuestTriggers.Implied`):
+the two stand in the same 33 of 98 rows of CharacterStartQuestState. The official moment is not known.
+
+A new character does not wear its starting weapon in the Riverbank: it falls at him 5.8 s into the scene
+(`spike_dropped` of his `intro_01`, chosen: no file names the weapon's moment) and is picked up from the ground.
+Evidence: the client's FirstWeaponTutorial runs only in G1_1 (0x1410fbeb0), has a step for a weapon on the
+ground and is done at once when the weapon slot is filled. The server's own flag name FirstWeaponOwed remembers
+it until the pickup. Who leaves first finds it by him again, or has it on entering any other area (our choice).
+Characters that already hold their weapon, or any equipment without that flag, are unchanged.
+
+Still missing in the intro: the opening cinematic and the four barriers.
+
+**The Drowned near him** are packs the server spreads over the Riverbank (`Poe2MonsterPacks.Place`; how many and where is
+ours). They keep 60 cells from the arrival point and the exits and know nothing of him, 153 cells on. Over seeds 1 to 20
+with 25 rolls each, 73 % of the levels have a monster within 105 cells of him, the nearest 6 cells away, and 58 % have
+one before TutorialBlocker1. 105 cells is their MaxAgroRange (MonsterVarieties), so they come for the player who stands
+unarmed at him. The game files do not say whether official monsters stand there. His room, entrance_intro.arm, places
+none. The level graph gives the room of the arrival point `killzone=5` and master.tsi `DefaultKillZone 11`; the client
+reads the second (0x142d9da90) and does not know the first, so neither its meaning nor its unit is in the client.
+`killzone=N` stands on arrival points, exits, NPC places and boss rooms in many areas, often smaller than the area's
+DefaultKillZone and 0 at a boss arena's entrance. That would fit a radius without monsters round such points, but
+nothing proves it, and even in tiles of 23 cells 5 would not reach him.
+
+`Game_POE2_INTRO_CLEAR=1` (`Poe2IntroClear`, **off by default, our choice, not sourced**) places no packs before
+TutorialBlocker1 nor within 105 cells of him; the area's number of packs stays, they stand elsewhere. It waits for the
+word of somebody who knows the official area.
+
+**The barriers** (`Metadata/Terrain/Gallows/Act1/1_1/Objects/TutorialBlocker1` to `4`; not served, so the way is open
+from the start). Room lines: 1 in entrance_intro.arm, 2 in tutorial1*.arm, 3 in tutorial2*.arm, 4 in the arena_*.arm
+rooms by their "entrance" point. All four only extend TutorialBlockerBase.ot: TriggerableBlockage (start_blocked,
+save_as_diff) and Transitionable, no quest flag and no opening condition; the client part only flashes the wall and
+stops doing so once it is transitioned. The opener is server code that is not shipped. What the client shows:
+
+- 2 is named only in FirstOffhandTutorial and 3 only in the two FirstSkillGemTutorials, each beside its chest (1 and 2).
+  The text TutorialFirstOffhandOpenChestTutorial is "Open the Large Chest to continue.". That suggests, but does not
+  prove, that the chest opens the barrier; it may also need the item to be picked up or equipped.
+- 1 and 4 are not named in the client's code or in the extracted tables. The wounded man stands before 1, but no link
+  to him or to the weapon was found (neither FirstWeaponTutorial nor the hint to talk to him names it). Open.
+  It matters: on seed 2 two Porcupine Crabs (MonsterPacks G1-quillcrab, home (900,468)) came through the open way and
+  killed an unarmed level 1 character at the wounded man from 33 cells, within their range of 40. With 1 shut there is
+  no way on foot from there to him.
+
+**The chests** (`Metadata/Chests/GallowsTutorialChest1`, `2`, "Large Chest"; served, `Poe2TutorialChests`). They are named points of the
+tutorial1* and tutorial2* rooms and are in chests.json with drops 0. The contents come from the client's tutorials:
+
+- 1: FirstOffhandTutorial (0x1410db390) runs only when Characters `StartingWeapon` (+0x254) is set and looks for an item
+  of that base (0x14111f560): Marauder FourOneHandAxe1, Witch FourSceptre1, Ranger FourQuiver1, Duelist
+  FourOneHandSword1, Shadow FourTrap1, Templar FourShieldStrInt1, Warrior FourShieldStr1, Huntress FourShieldDex1, Druid
+  Talisman1. Sorceress, Mercenary and Monk have none; what the chest gives them is open, so they do not get this chest.
+- 2: FirstSkillGemTutorial looks for the class's `StartSkillGem` (+0x68, 0x14111f2a0). The Marauder's
+  and the Templar's are "[DNT-UNUSED]" gems (1.0 does not offer these classes); they do not get this chest. `LoginGemGrants`
+  gives a campaign character no gem.
+  Its hint "Press Q to use your new skill" (ClientStrings TutorialFirstSkillgemBound; the code's text numbers are the
+  row + 1) is state 9 of the tutorial (+0x590, drawn by 0x1410eae90, build 27491293). No key and no message ends it:
+  only the quest flag CompletedSkillGemTutorial (HASH32 0xd46b4b6f, 0x1410eacc0) does, or leaving the area. The server
+  sets the flag at the first accepted use of a gem's skill (`FirstGemSkillUsed`). When the official server sets it is not
+  known. A skill with a Ready Stance has two further texts (states 9 and 10); the second is not reached that way.
+- Both have define_checkpoint_state "open". The server's opened chests last only as long as the area
+  instance, so picking the item up sets a server-side name among the character's flags (TutorialChest1Taken, 2Taken).
+  Without it the chest is closed again for a player who comes back; with it, it stands open. A character from before the
+  chests has neither name and can still open both.
+
+Tile files (.tmd) hold objects that no room line has (the wounded man was one, the glyphs of `Poe2TileNpcs` others). The
+list for all campaign areas is in [poe2-tile-objects.md](poe2-tile-objects.md).
+
 Without campaign mode the standard development login still enters camp directly.
 
 On build 27491293, separate Auth and Gateway processes handled two logins each for a fresh
 campaign character and a character with the Miller reward already claimed. The first retained
 the introduction at the Riverbank. The second returned to camp with the reward flag intact.
 Both retained the moved inventory stack. These checks used disposable saves and simulated input.
+
+### Leaving and coming back
+
+Exit to Character Selection sends C→S `0x173` (wire `0x185`) and leaves the connection to the server (`0x1425069c0`, kind 1).
+Once everything is saved the Gateway answers with S→C `0x28` (wire `0x2d`: u8 route, u16 code, wstr text) and closes.
+The client shows "Abnormal disconnect: " and a text for every end of a connection (`0x1411d3150`) but one with code
+`0x2e3` and no text (`0x1411ce070`). A close without the message counts as code `0xf`, "An unexpected disconnection
+occurred." This is read from the client's code. It has not been seen live, and no capture shows what the official server sends.
+
+With campaign mode a login enters the area the character left, with the same seed. On the official servers
+32 of 32 observed logins did so, nine of them outside towns and hideouts. The Gateway saves the area once the
+client has loaded it (`set_last_area`), unless the server has no level for it or does not serve it (`Game_POE2_LATER_ACTS` or
+`Game_POE2_ENDGAME` off): such an area has no way out, so the player goes to the camp at once. The character starts at the area's way in.
+Items left on the ground lie there again as long as the instance lives (8 to 15 minutes after the last player left).
+In an instance that has expired, they are gone and killed monsters are back. An open endgame map is saved with the Atlas, so a map entered again
+after a Gateway restart has its waystone run, with its monsters back.
+`Game_POE2_START_AREA` overrides all of it. Auth reads it to choose the area. Set it for the Gateway too when the area is not
+served, or the Gateway sends the player to the camp.
+
+What the servers remember of a character while they run goes by the character's id, not its name: the last instance of each
+area (Auth), the open town portal, the Atlas and its open map, the items left on the ground and the vendors' stocks (Gateway). A
+renamed character keeps all of it, and a new character with a deleted one's name starts without it. A new Atlas still takes
+its layout from the name. The caravan's stop is saved with the character (`set_caravan_stop`), so a restart keeps it too. The
+Merchant's tab earnings and Sales History are saved with the account.
+
+A ticket that Auth does not resolve, also when asked a second time, starts no session: the Gateway closes the connection and
+tells Auth that the character left. By the reading above the client then shows "An unexpected disconnection occurred."; not seen live.
+
+New names follow BackendErrors row 21: letters and underscores. Characters with a digit or hyphen in their name keep it.
+
+### Where a player arrives in an area
+
+`Poe2Areas.Arrival` puts a player who comes by an exit at the point that the exit's own room names for it: `entranceK` for the
+line's entrance K, else `entrance`. Without one it is the arrival marker by the exit, then walkable ground beside it. 326 of the 336 ways
+out of the campaign's areas have such a point, and all of them are walkable. That the official server uses these points is inferred from
+their names. In G2_3 the marker (855, 3925) is walkable but in a corridor below a high cliff, which hides the character from the camera;
+at `entrance` (863, 3943) it is in full view (real client).
+
+A checkpoint may stand 7 to 11 cells from any ground; a player revived there lands on the first ring with ground, up to 20 cells away.
+`ArrivalCellsPoe2Tests` checks the arrivals of every campaign area on the real levels (`LE2_STAGE`; `LE2_ARRIVALS` writes the list).
 
 ### Riverbank to Clearfell Encampment
 
@@ -542,10 +683,14 @@ python -B scripts/re/poe2/install_data.py --verify artifacts/poe2-trial
 
 It stops on an unfinished or partial stage, missing files, another profile, or a Steam build other than the installed one.
 If Steam's `appmanifest_2694490.acf` is not in the library, or describes another folder, it says that the builds were not
-compared. The test applies the same rules before it plays a session. Keep optional gameplay switches at their defaults.
+compared. The test applies the same rules before it plays a session. A private test that needs a file of `--later-acts`,
+`--endgame` or `--client-tables` fails with the missing option's name when the stage was made without it, and one of the
+items without `uniques.json` names the [script that writes it](#generate-the-echo-catalogue). Two do not: the
+routes of `RealWorldPoe2Tests` that can do without the later acts leave them out, and `ServedModelsPoe2Tests` checks the
+models in the files the stage has. All of them read their tables from the stage and none from `data/poe2`. Keep optional gameplay switches at their defaults.
 
 ```powershell
-$env:Game_POE2_BUILD = '1.0'
+$env:Game_POE2_BUILD = '1.0.1'
 $env:LE2_STAGE = (Resolve-Path 'artifacts/poe2-trial').Path
 dotnet test tests/GameServer.Gateway.Tests -c Release --logger 'console;verbosity=detailed'
 ```
@@ -553,14 +698,17 @@ dotnet test tests/GameServer.Gateway.Tests -c Release --logger 'console;verbosit
 For a non-default Steam library, set `Game_POE2_BUNDLES` to the same `Bundles2` path used during staging.
 With the stage enabled, all 33 PoE2 Gateway tests passed on build 27353744. On seed 1, the test spoke to Renly,
 walked to Clearfell, defeated a level-two monster in five attacks, collected four gold manually and returned
-to camp with 18 XP. The simulated character finished the fight with 86 of 100 life. The default monster filter
-skipped the Rotten Wolf variant with a Preload component. This run produced 99 monsters from 133 pack members.
+to camp with 18 XP. The simulated character finished the fight with 86 of 100 life. The monster filter
+of that build skipped the Rotten Wolf variant with a Preload component, which left 99 monsters of 133 pack members. A Preload or a
+ControlZone no longer needs `Game_POE2_BOSSES=1` (MonsterPacksPoe2Tests). The nearest monster is now one of a pack of three Rotten Wolves,
+which kill the character of 100 life; the route gives it 1000.
 
 `RealWorldPoe2TestsPacks` makes monsters of the same pack members with the scripted bosses off and on (build 27491293,
-area seed 1, pack seed 100). `Game_POE2_BOSSES=1` also lets a monster have a Preload component. Without it, every such
-member is skipped. Nothing else is, and with it no member is.
+area seed 1, pack seed 100). Before a Preload was accepted without `Game_POE2_BOSSES=1`, every member with one was skipped
+in the off column, and nothing else was. Now both runs serve every member; the counts are of the test with all additional members
+of a pack (`Game_POE2_PACK_EXTRAS=all`).
 
-| Area | Members | Off | On | Packs short / empty | Skipped varieties (index of Preload, StateMachine, Transitionable) |
+| Area | Members | Off, before | On | Packs short / empty | Varieties with a Preload (index of Preload, StateMachine, Transitionable) |
 |---|---|---|---|---|---|
 | G1_2 | 134 | 100 | 134 | 12 / 12 of 40 | RottenWolf1_ (12, none, none) |
 | G1_6 | 181 | 168 | 181 | 3 / 0 of 26 | FungalWolf1_ (12, none, none) |
@@ -570,7 +718,7 @@ member is skipped. Nothing else is, and with it no member is.
 | G1_14 | 184 | 171 | 184 | 5 / 0 of 40 | InfectedMercenaryCrossbow (14, 12, 13) |
 
 The other Act 1 areas with packs have no such variety. The index was read in the live 1.0 client from a boss (the
-Devourer), not from a pack monster. Check one of these live before accepting Preload without the switch.
+Devourer), not from a pack monster.
 
 A second route in the same file goes from camp through Clearfell to the Grelwood (G1_4) and back, with wild areas from seeds
 1, 2 and 1234567890. It checks the exits against the level graph, the way to every NPC and waypoint except wall notices, the talk with Una at
@@ -601,7 +749,7 @@ checkpoint and puts her there. Nothing was lost, doubled or blocked.
 
 **Contagion crash on `d48fa20f`.** On that revision the generated buff table lacked the 1.0 list lengths.
 The client closed within four seconds on both attempts when the server sent debuff row 497 with an empty list.
-With the measured lengths from [CLIENT-02](https://ehco.github.io/LocalExile2/#CLIENT-02), the server withheld
+With the measured lengths from [CLIENT-02](https://ehco.github.io/ExileX2/#CLIENT-02), the server withheld
 the incomplete message. The same cast killed its targets and the client kept running. The route above used Chaos Bolt.
 Regenerate the buff table when upgrading to v1.0.5.
 
@@ -689,10 +837,13 @@ Entering the hub can itself add flags that allow return visits. Check access aga
 
 ## Before a playable release
 
-1. Repeat the [live Clearfell route](#live-clearfell-route) on the target build if it is not 27491293.
-2. Verify message boundaries marked as estimates in `Poe2WireIds`. The 1.0 profile suppresses the old variable
-   message for scripted events and links between quest objects. The Fallen Hooded One sequence works
-   [without that link](poe2-npcs.md#the-release-on-the-10-client).
+1. Repeat the [live Clearfell route](#live-clearfell-route) on [build 27643583](../ClientBuild.md), with camp exits in
+   both directions and a reconnect.
+2. Verify message boundaries marked as estimates in `Poe2WireIds`. The variable message for scripted
+   events and links between quest objects goes out on 1.0 too (code `0x2fe`, wire `0x322`: read from build 27491293, not
+   seen live). The fallen Hooded One and his controller are linked by default whenever the player enters their area. A live
+   check of 2026-12-24 saw his sequence work [without that link](poe2-npcs.md#the-release-on-the-10-client); with it a live check
+   is still to do. If entering the Grelwood fails, compare with `Game_POE2_MENTOR_CONTROLLER=0`.
    Recheck the measured buff list lengths on each new client build before enabling additional effects.
 3. Check world generation with repeated seeds, NPC placement, objectives and save recovery in a second area.
    Compare with the older regression fixtures when they are available. Keep old saves backed up.
@@ -714,171 +865,3 @@ Use the original console controls if you started with the batch file.
 
 Run Waypoint.exe --check to exercise the profile and temporary settings round trip.
 Use scripts/dev/live.ps1 -Action Check for server prerequisites without launching anything.
-
-The server build links the supplied itemquantity, itemrarity and autoidentify server
-sources from LocalExile-Mods. No other mod code is loaded. Gateway reads mods/poe2.json
-at startup. An empty object disables all three. For example, to double kill drops and
-identify rare drops only, save the following and restart the services.
-
-```json
-{"itemquantity":{"multiplier":2},"autoidentify":{"magic":false,"rare":true,"unique":false}}
-```
-
-itemrarity uses the same multiplier format as itemquantity. Both scale existing bonuses
-before the PoE2 drop caps. Quest rewards are separate. Auto Identify includes rolled
-chest drops. The last saved configuration is kept as mods/poe2.json.bak.
-
-### Equipment and skill timing checks
-
-In the Cemetery of the Eternals, verify that the arena's entrance3 leads to the Hunting
-Grounds after Lachlann dies. Check seeds 1 and 2 (normal and mirrored). The exit is beyond
-the gate on the far side of the arena. The disabled local teleport must stay inactive.
-Re-entering with BitterGuyDestroyed should expose the exit even in a fresh instance. Check
-the reverse arrival by the arena exit and the onward road from the Hunting Grounds.
-
-For an isolated 1.0 session, use `Game_POE2_COMBAT_RULES=1` to apply combat rolls and mitigation.
-`Game_POE2_GROUND_EFFECTS=1` and `Game_POE2_GROUND_OBJECTS=1` enable ground effects and their objects.
-`Game_POE2_MONSTER_DEATH_ACTIONS=1` enables supported monster death actions with monster skills enabled.
-For 1.0, visible ground objects carry a 16-bit flag field and two floats (time left and a
-scalar defaulting to 1) before the optional radius. Verify Asinia's delayed blast with visible
-ground enabled. Check for fire, ongoing damage and a clean expiry without a client exception.
-
-Tempest Bell uses its own combo requirement. At level 3, land four eligible strikes, place one
-bell and check for one impact. Subsequent attack contacts should cause a separate wave at most
-once per 300 ms. Check removal after ten waves or six seconds. The server models direct and
-area melee contacts and attack projectile intersections. Ailment and knockback modifiers on
-the bell and the rendered animations still need live verification.
-
-These switches are opt-in. Check equipment changes with the same weapon before and after removing a ring.
-
-Compare successive strikes using each part's contact times and stat set. A slower weapon stretches
-the clip. The combo reset window uses the action queue interval as an approximation. Missing clips
-still use fallback timing. Ground visuals must not add another damage tick. Offline tests exercise
-server events and damage, and cannot confirm the rendered frame or every client-side effect.
-
-### Armour and skill detail panels
-
-The character sheet sends the physical armour rating separately from total armour.
-The estimated reduction uses the same armour curve as combat, evaluated against the
-same-level DefaultMonsterStats damage. Without a reference hit the estimate is zero.
-Unequipping the last armour source must clear both values. Actual mitigation uses the incoming hit.
-
-For attack and direct spell gems with level sets, the Actor serializer overlays damage,
-rate and average hit values per part. Check both the initial Actor and the skill update after a
-support change. These are pre-mitigation estimates without target conditions, critical rolls or
-multi-hit aggregation. They do not cover every skill, including damage-over-time-only effects.
-Verify the rendered panel separately in an authorized isolated setup.
-
-The skill panel looks up a socketed gem by its inventory position before reading DPS
-or per-use damage. SkillSlots1 uses the zero-based X coordinate in bits 16 through 23,
-with 0x86 in the high byte and zero in the low 16 bits for the primary skill. For example,
-a gem in the fourth column uses 0x86030000 regardless of its inventory item ID.
-Keep the same ID on spawn, Actor changes, the bar, equipment rechecks and player actions.
-Translate incoming casts, aim updates and binds to the existing compact ID. Saved bindings
-keep their 24-bit skill field. Monster skills do not use this mapping.
-
-For a live check in an isolated session, compare a damaging gem's number and expanded
-details before and after moving it to another column. Rebind, cast, re-enter and remove
-the gem. Offline tests check serialization and routing only.
-
-For 1.0 gem entries in the skill list, the byte after the two optional fields selects
-weapon sets. The default enables I and II (mask 3). A zero mask disables a gem even
-with a matching weapon. This is independent of the bar bindings, the hand records
-and the skill's actual weapon requirement. Per-skill set choices are not persisted.
-Check both a full list and a bind merge. The detail view uses final duration and
-average damage per hit in addition to the per-use average. Check projectile tabs
-against their own stat sets. Conditional and target-specific estimates remain partial.
-
-For expanded skill rows, keep each merged display stat list sorted by key for binary
-lookup. Check CharacterPanelStats separately from the skill list. AttackTime and
-CastTime read attack_duration_ms and spell_cast_duration_ms. Spell damage and cast
-rate require casting_spell. NumProjectiles reads the volley total. In an isolated
-client, check Falling Thunder's melee and projectile tabs and Spark's cast time,
-damage and projectile count after changing supports. The offline checks cover the
-row inputs only. The table's visibility still needs confirmation in game.
-
-### Player ground and movement checks
-
-The Gateway checks normal arrivals against the destination walk grid after selecting
-the portal, entrance, waypoint or map start. A landing needs a cardinal step out.
-Blocked or isolated cells use the nearest usable ground from the clamped position.
-Stairs, lifts, checkpoints and resurrection also check the session's player blockers.
-Explicit test overrides retain their coordinates. Missing or empty grids cannot
-establish a safe landing. The walk grid does not validate client mesh height.
-
-For movement, replay a shallow diagonal along a wall, a held click, a short click
-and predictive turns. Check for duplicate orders and loss of fractional progress.
-Keep refreshing long legs until a direction order reaches the waypoint.
-
-### Movement after gear changes and held input
-
-Use the original login speed and movement_velocity_+permyriad as a pair. Recompute
-the walk speed after saved gear loads and on stat changes. Advance to the change
-time at the old speed first. Check removing the last speed modifier while walking.
-For held mouse movement, extending a straight leg with an unchanged heading keeps
-the existing direction order until its normal refresh. Turns and short goals still
-need immediate orders. Compare diagonal repeats against the last sent heading.
-
-### Player gem action effects (1.0)
-
-Regenerate gems.json with the matching client tables. GrantedEffects supplies
-default behaviour, art and hit selectors when the primary set omits them.
-Actor spawn and skill refresh use the same per-part records. Merge level stats
-with each part's own constants before scaling radii and lifetimes. A harmless
-opening action still needs its effect inputs. Keep charge-dependent projectile
-counts conditional and keep visual overrides out of weapon damage calculations.
-
-For a visual check in an isolated session, compare Glacial Cascade's wave and
-final burst, both Rolling Slam impacts and Falling Thunder with and without
-power charges. Repeat after resocketing. Serialization tests alone cannot
-confirm the client rendered a particle or played the animation to completion.
-
-### Area re-entry, movement and identification
-
-Auth keeps the same area instance until eight minutes after its last occupant
-leaves. This is a local server setting. A disconnect after transfer cannot
-extend the old timer. Gateway now sends leave on disconnect and keeps campaign
-kills independently of the experience penalty switch. A dormant add or a
-monster waiting underground can have zero life before activation. Preserve
-both on re-entry. Check 0x1e for the same instance ID before expiry and a new
-one afterwards. Gateway publishes kills before issuing a transfer and merges
-late deaths on disconnect. With the default seed 1 and generation enabled,
-Auth starts with a randomized instance ID and chooses a new terrain seed
-for each new Act 1 field instance, including the first after restart. The
-Gateway checks generation before sending 0x1e and tries two adjacent seeds
-before using a tested layout (3 in the mausoleum, 2 elsewhere). The
-Riverbank intro and manor retain the two fixed layouts. Towns, later acts,
-explicit map seeds and capture-only servers keep their existing seed rules.
-Check minimap visibility
-in a live isolated session without deleting client caches.
-
-On 1.0, VisibleServerGroundEffect includes an empty Stats component after
-Buffs and before tasks. This also applies to the ghostflame left by Asinia.
-
-For monster movement, compare a long straight chase with a short turn.
-Use the variety speed and client repath interval. A simulated straight walk
-can skip one redundant correction. A speed change replaces the old plan.
-A short chase leg can turn on arrival without an intermediate stop.
-
-Magic, rare and unique equipment normally drops unidentified. The optional
-autoidentify module can override this per rarity. Disable all three choices
-for manual identification. Check drag, quick equip and saved inventories.
-A Scroll of Wisdom reveals the existing explicit mods. Normal items keep
-their base properties.
-
-### Waypoint local accounts
-
-The desktop profile uses GameServer.Auth local-accounts as a one-request
-offline command. Supply a single JSON line through stdin. The supported Op
-values are list, register (Name and Password), select (Name) and credit
-(Name and positive uint Points). The reply contains Error, Active and Accounts
-with only Name, Characters and Points. Never put passwords on the command line.
-The launcher requires the local services to be stopped before changing data.
-SQLite online backups in the sibling account-backups directory include the WAL
-contents. Keep these files as private as the original saves.
-
-Selection is stored in the database metadata. Game_POE2_ACCOUNT still takes
-precedence. The local Steam profile trusts the selected identity automatically.
-A password registered here is not an access barrier for that profile. Credit
-adds to Poe2ShopPoints in a transaction and requires no character or payment.
-Refresh the list to verify a balance if a command is interrupted.

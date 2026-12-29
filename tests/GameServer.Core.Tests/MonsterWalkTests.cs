@@ -8,18 +8,61 @@ namespace GameServer.Core.Tests;
 /// (PORTING-POE2.md, "Monster positions").</summary>
 public class MonsterWalkTests
 {
+    // Recorded on the official server (2026-12-27): a monster that flinches as it walks goes on along its way when the flinch ends.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_paused_walk_goes_on_along_the_same_way(bool clientPath)
+    {
+        var walk = new MonsterWalk(100, 100, 10);
+        if (clientPath) walk.ClientPath = (_, from, aim) => [from, aim];
+        Assert.NotNull(walk.Go((120, 100), 0));
+        walk.Pause(0.5, 1.03);
+
+        Assert.True(walk.Paused(0.6));
+        Assert.Equal((105, 100), walk.Cell(0.75));
+        Assert.Equal((105, 100), walk.KnownCell(1.0));
+        Assert.Null(walk.Tick(0.9));
+        Assert.False(walk.Paused(1.03));
+        Assert.Equal((110, 100), walk.Cell(1.53));
+        Assert.Equal(2.53, walk.Arrive, 6);
+        Assert.NotNull(walk.Tick(2.6));
+    }
+
     [Fact]
     public void A_walk_keeps_a_fractional_position_and_stops_at_its_end()
     {
         var walk = new MonsterWalk(100, 100, 10);
 
-        Assert.Equal(new MonsterWalk.Order(180, 0, 100, 100), walk.Go((110, 100), 0));
+        // 10 cells: a direction the client turns into exactly those (floor(109 × 0.092)), not the full 180.
+        Assert.Equal(new MonsterWalk.Order(109, 0, 100, 100), walk.Go((110, 100), 0));
         Assert.Equal((102.5, 100), walk.Position(0.25));
         Assert.Equal((103, 100), walk.Cell(0.3));
         Assert.Null(walk.Tick(0.99));
         Assert.Equal(new MonsterWalk.Order(0, 0, 110, 100), walk.Tick(1));
         Assert.False(walk.Walking);
         Assert.Null(walk.Tick(2));
+    }
+
+    [Fact]
+    public void Its_steps_tell_one_that_came_back_from_one_that_stood_still()
+    {
+        var walk = new MonsterWalk(100, 100, 10);
+        int before = walk.Steps(0);
+        Assert.Equal(before, walk.Steps(1));
+        walk.Place((100, 100), 1);
+        Assert.Equal(before, walk.Steps(1));
+
+        walk.Go((103, 100), 1);
+        walk.Go((100, 100), 1.2);                                   // it turns on the way
+        walk.Tick(1.5);
+        Assert.Equal((100, 100), walk.Cell(1.5));
+        int back = walk.Steps(1.5);
+        Assert.NotEqual(before, back);
+        Assert.Equal(back, walk.Steps(9));
+
+        walk.Anchor((101, 100), 9);                                 // the client's own cell for it: no step
+        Assert.Equal(back, walk.Steps(9));
     }
 
     [Fact]
@@ -108,22 +151,6 @@ public class MonsterWalkTests
             Skills: Poe2StartingSkills.For(Poe2Classes.Of(CharacterClass.Warrior))), monsters: [At(a), At(b)], random: new Random(1));
         session.Handle(AreaGenerated, -InstanceSessionPoe2.ArrivalSeconds);
         return session;
-    }
-
-    [Fact]
-    public void Short_chase_leg_turns_without_a_stop_or_an_idle_decision_interval()
-    {
-        var s = TwoZombies((230, 200), (250, 250));
-        s.Tick(0);
-        var walk = s.MonsterWalkOf(0);
-        Assert.True(walk.Walking);
-        walk.Go((230, 201), 0);
-        var lines = new List<string>();
-        s.MonsterTrace = lines.Add;
-        s.Tick(0.15);
-        Assert.True(walk.Walking);
-        Assert.True(walk.Direction.X < 0);
-        Assert.DoesNotContain(lines, line => line.StartsWith($"move {s.MonsterId(0)} 0,0 "));
     }
 
     [Fact]

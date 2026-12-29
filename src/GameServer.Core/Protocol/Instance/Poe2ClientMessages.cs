@@ -32,12 +32,14 @@ public static class Poe2ClientMessages
     public sealed record Entry(ushort Id, string Name, string Layout, Handling Handling);
 
     /// <summary>C→S 0x62 (writer 0x141f48d70, builders 0x14016fa60 / 0x14016fb10, the "user_input_mode" setting): u8 route,
-    /// u8 mode, then two u32 BE for mode 2 or one for mode 3 (the writer's switch). Live: modes 0 and 1, 4 bytes.</summary>
+    /// u8 mode, then two u32 BE for mode 2 or one for mode 3 (the writer's switch). Live: modes 0 and 1, 4 bytes.
+    /// Answered in InstanceSessionPoe2.WasdAim.cs.</summary>
     public const ushort InputModeId = 0x62;
 
     /// <summary>C→S 0xec (builder 0x142102db0 from the stash panel 0x140b31830, writer 0x141f4caf0): the stash tabs'
     /// order. u8 route, u8 stash kind, u8 n, n × (u16 BE tab index, u16 BE position); the builder writes each position
-    /// into its own tab record (+0x38, the record's Position) before sending, so no answer is due. Live after folder
+    /// into its own tab record (+0x38, the record's Position) before sending, so no answer is due, and sends only the
+    /// records whose position changed, 255 at most in one message (1.0.1: 0x1424eb080 from 0x140c9c7d0). Live after folder
     /// changes: <c>00EC 00 00 04 0000 0001 0001 0002 0002 0003 0003 0004</c>.</summary>
     public const ushort StashTabOrderId = 0xec;
 
@@ -70,9 +72,13 @@ public static class Poe2ClientMessages
     public const ushort AimAtObjectId = 0x1aa;
     public const int AimAtObjectLength = 11;
 
-    /// <summary>C→S 0x200 (builder 0x140a6d6f0, "FourSocialFriendAccept"): a friend request's answer. u8 route, wstr
-    /// account name, u8, u8.</summary>
-    public const ushort FriendAnswerId = 0x200;
+    /// <summary>C→S 0x9d (vtable 0x1434fc678, writer 0x141f4b310; builder 0x140a6d6f0, "FourSocialFriendAccept", and five
+    /// others): a friend request's answer. u8 route, wstr account name, u8, u8. Wave 87 had it as 0x200: the old
+    /// catalogue took a u16 field of the message (+0x38, the two u8, 0x100) for its id; the class-by-class catalogue of
+    /// wave 110 (msg_catalogue.py) stores 0x9d next to the vtable. 0x200 is another message (u8 route, u8: vtable
+    /// 0x14339fd58, sent by the game application's slot 48 0x14164a8e0 when a state byte changes), framed by the
+    /// catalogue.</summary>
+    public const ushort FriendAnswerId = 0x9d;
 
     /// <summary>C→S 0x2e8 (builders 0x141016430 / 0x14101c320, the options' "sprint_continues_with_move_input", stored
     /// at local player +0x20a): u8 route, u8 on. Sent on entering and when the option changes. Live:
@@ -137,12 +143,16 @@ public static class Poe2ClientMessages
     /// Agents/docs/poe2-client-messages.md).</summary>
     public static readonly IReadOnlyList<Entry> Framed =
     [
-        new(InputModeId, "InputMode", "u8 route, u8 mode, [u32, u32 for mode 2 | u32 for mode 3]", Handling.Ignored),
-        new(StashTabOrderId, "StashTabOrder", "u8 route, u8 stash kind, u8 n, n × (u16 tab, u16 position)", Handling.Recorded),
+        new(InputModeId, "InputMode", "u8 route, u8 mode, [u32, u32 for mode 2 | u32 for mode 3]", Handling.Handled),
+        new(StashTabOrderId, "StashTabOrder", "u8 route, u8 stash kind, u8 n, n × (u16 tab, u16 position)", Handling.Handled),
+        // The tab settings beside name and colour (InstanceStashSettingsPoe2; InstanceSessionPoe2.StashSettings.cs).
+        new(InstanceStashSettingsPoe2.PublicId, "StashTabPublic", "u8 route, u8 stash kind, u16 tab, u64 sub-stash, u8 on", Handling.Handled),
+        new(InstanceStashSettingsPoe2.DeleteFolderId, "StashFolderDelete", "u8 route, u8 stash kind, u16 folder", Handling.Handled),
+        new(InstanceStashSettingsPoe2.NamedFolderId, "StashFolderCreate", "u8 route, u8 stash kind, wstr name, u16 n, n × u16 tab", Handling.Handled),
+        new(InstanceStashSettingsPoe2.AffinitiesId, "StashTabAffinities", "u8 route, u8 stash kind, u16 tab, u8 n, n × (u8 affinity, u8 on)", Handling.Handled),
         new(JoinChannelId, "JoinChatChannel", "u8 route, u16 channel, u8 kind, u8, u8", Handling.Ignored),
         new(PointPackagesId, "ShopPointPackages", "u8 route", Handling.Ignored),
         new(TargetLockId, "TargetLock", "u8 route, u8 flags, [u32 object unless flags bit 0]", Handling.Ignored),
-        new(InstanceGemsPoe2.GemPanelDragId, "GemPanelDrag", "u8 route, 5 × u32 (gem key, inventory, item, target, target), u8, u8", Handling.Handled),
         new(AimAbsoluteId, "AimAtCell", "u8 route, i32 x, i32 y, u32 skill", Handling.Handled),
         new(AimAtObjectId, "AimAtObject", "u8 route, u32 object, u32 skill", Handling.Handled),
         new(FriendAnswerId, "FriendRequestAnswer", "u8 route, wstr account, u8, u8", Handling.Ignored),
@@ -150,7 +160,7 @@ public static class Poe2ClientMessages
         new(0x20d, "Shop0x20d", "u8 route, u32", Handling.Ignored),
         new(0x211, "Shop0x211", "u8 route, u32", Handling.Ignored),
         new(InstanceAsyncTradePoe2.HistoryRequestId, "SalesHistoryRequest", "u8 route", Handling.Handled),
-        new(InstanceAsyncTradePoe2.WithdrawEarningsId, "WithdrawEarnings", "u8 route, u32 currency, u32 amount, u8, u8", Handling.Ignored),
+        new(InstanceAsyncTradePoe2.WithdrawEarningsId, "WithdrawEarnings", "u8 route, u32 currency, u32 amount, u8, u8", Handling.Handled),
         new(SprintWithMoveSettingId, "SprintContinuesWithMoveSetting", "u8 route, u8 on", Handling.Recorded),
         new(CrossplaySettingId, "CrossplaySetting", "u8 route, u8 allowed", Handling.Ignored),
         new(ClientErrorId, "ClientErrorReport", "u8 route, u16 n, n ASCII bytes", Handling.Handled),
@@ -182,14 +192,19 @@ public static class Poe2ClientMessages
         {
             InputModeId => data.Length < 4 ? More : data[3] switch { 2 => 12, 3 => 8, _ => 4 },
             StashTabOrderId => data.Length < 5 ? More : 5 + 4 * data[4],
+            InstanceStashSettingsPoe2.PublicId => InstanceStashSettingsPoe2.PublicLength,
+            InstanceStashSettingsPoe2.DeleteFolderId => InstanceStashSettingsPoe2.DeleteFolderLength,
+            InstanceStashSettingsPoe2.NamedFolderId => InstanceStashSettingsPoe2.NamedFolderLength(data),
+            InstanceStashSettingsPoe2.AffinitiesId => InstanceStashSettingsPoe2.AffinitiesLength(data),
             JoinChannelId => 8,
             TargetLockId => data.Length < 4 ? More : (data[3] & 1) != 0 ? 4 : 8,
             AimAbsoluteId => AimAbsoluteLength,
             AimAtObjectId => AimAtObjectLength,
-            InstanceGemsPoe2.GemPanelDragId => InstanceGemsPoe2.GemPanelDragLength,
             FriendAnswerId => FriendAnswerLength(data),
             0x20b or 0x20d or 0x211 => 7,
             SprintWithMoveSettingId or CrossplaySettingId or CheckpointTravelId => 4,
+            // 1.0 writes n × (u8, u16 m, m × (wstr, wstr)) in place of the event bytes (writer 0x14216f010).
+            ShopEventsId when Poe2Build.Is100 => Poe2ClientLayouts.Length(data),
             InstanceAsyncTradePoe2.WithdrawEarningsId => InstanceAsyncTradePoe2.WithdrawEarningsLength,
             ClientErrorId or LeavingId or ShopEventsId => data.Length < 5 ? More : 5 + BinaryPrimitives.ReadUInt16BigEndian(data[3..]),
             CommandId => CommandLength(data),

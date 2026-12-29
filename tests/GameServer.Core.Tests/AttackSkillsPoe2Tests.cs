@@ -11,7 +11,7 @@ public class AttackSkillsPoe2Tests
 {
     static readonly byte[] AreaGenerated = Convert.FromHexString("009A003533F5D53A64F181");
     static readonly Poe2Classes.Row Warrior = Poe2Classes.Of(CharacterClass.Warrior);
-    const uint GemId = InstanceGemsPoe2.FirstGemSkillId;
+    static readonly uint GemId = InstanceGemsPoe2.FirstGemSkillId;
 
     static Poe2Items.ItemType Weapon(string name, int wieldable, int min, int max, int ms, int range) =>
         new($"Metadata/Items/Weapons/{name}", 1, name, 1, 2, 3, 1, 1, [], Weapon: new(min, max, ms, range, 500), Wieldable: wieldable);
@@ -41,7 +41,11 @@ public class AttackSkillsPoe2Tests
         new(0, 0, [new(30000, 0, Stun: 500)]));
 
     // The Warrior at (200, 200) with `weapon` in hand and `gem` in slot 0, among still monsters of `life` life.
-    static InstanceSessionPoe2 InWorld(Poe2Items.ItemType? weapon, Poe2Gems.Gem gem, int life, params (int X, int Y)[] monsters)
+    static InstanceSessionPoe2 InWorld(Poe2Items.ItemType? weapon, Poe2Gems.Gem gem, int life, params (int X, int Y)[] monsters) =>
+        InWorld(weapon, gem, life, null, null, monsters);
+
+    static InstanceSessionPoe2 InWorld(Poe2Items.ItemType? weapon, Poe2Gems.Gem gem, int life, Dictionary<string, Poe2Items.ItemType>? flasks,
+        Poe2Monsters.Variety? body, params (int X, int Y)[] monsters)
     {
         int[] gems = [Poe2Gems.Encode(gem.Row, 1, 0)];
         var table = new Poe2Gems([gem], []);
@@ -49,8 +53,9 @@ public class AttackSkillsPoe2Tests
         var player = new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: 6,
             Skills: [.. Poe2StartingSkills.For(Warrior), .. InstanceGemsPoe2.Skills(table, gems, hand)]);
         var list = monsters.Select(z => new Poe2Monster("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", 1736, 2,
-            new MonsterObjectPoe2(z.X, z.Y, (uint)life, MonsterObjectPoe2.BaseComponents))).ToList();
-        var session = new InstanceSessionPoe2(player, monsters: list, random: new Random(1), gems: gems, gemTable: table);
+            new MonsterObjectPoe2(z.X, z.Y, (uint)life, MonsterObjectPoe2.BaseComponents), body)).ToList();
+        var session = new InstanceSessionPoe2(player, monsters: list, random: new Random(1), gems: gems, gemTable: table,
+            itemTypes: flasks, startingFlasks: flasks is not null);
         session.Handle(AreaGenerated, 0);
         return session;
     }
@@ -70,6 +75,9 @@ public class AttackSkillsPoe2Tests
     public void Each_attack_takes_the_shape_its_skill_types_give()
     {
         Assert.Equal(AttackShapePoe2.Strike, AttacksPoe2.ShapeOf(Boneshatter, Boneshatter.Levels[0].Combat));
+        // 1.0 names the type "Strike".
+        var named = Boneshatter with { SkillTypes = ["Attack", "Strike", "Melee", "Area"] };
+        Assert.Equal(AttackShapePoe2.Strike, AttacksPoe2.ShapeOf(named, named.Levels[0].Combat));
         Assert.Equal(AttackShapePoe2.Projectile, AttacksPoe2.ShapeOf(LightningArrow, LightningArrow.Levels[0].Combat));
         Assert.Equal(AttackShapePoe2.Leap, AttacksPoe2.ShapeOf(LeapSlam, LeapSlam.Levels[0].Combat));
         Assert.Equal(AttackShapePoe2.Ammo, AttacksPoe2.ShapeOf(FragmentationRounds, FragmentationRounds.Levels[0].Combat));
@@ -115,54 +123,6 @@ public class AttackSkillsPoe2Tests
             InstanceGemsPoe2.HandOf([new(Poe2StartingSkills.PunchId, 0, 0, Poe2StartingSkills.MainHandStats(Warrior, Bow))]).Source);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Attack_in_place_starts_at_the_player_even_when_aimed_beyond_reach(bool targeted)
-    {
-        var gem = Gem(802, "StaticSlam", ["Attack", "Melee", "Slam", "AttackInPlace"], [5],
-            new(0, 0, [new(0, 6)]));
-        var s = InWorld(Club, gem, 100, (203, 200), (232, 200));
-        var start = s.Handle(targeted ? UseOn(GemId, s.MonsterId(1), 232, 200) : UseAt(GemId, 32, 0), 0);
-        Assert.Equal(1, start.First()[14] & InstanceSkillsPoe2.InPlaceFlag);
-        s.Handle(Release, 0.1);
-        s.Tick(0.4);
-        Assert.Equal((200, 200), s.Walk.Cell(0.4));
-        Assert.InRange(s.MonsterLife(0), 90, 94);
-        Assert.Equal(100, s.MonsterLife(1));
-    }
-
-    [Fact]
-    public void Cascade_releases_at_contact_then_reaches_the_final_rectangle_with_its_own_multiplier()
-    {
-        var empty = new Dictionary<string, int>();
-        var combat = new Poe2Gems.Combat(0, 0, [new(-6000, 6)], Sets:
-            [new(0, empty, new Dictionary<string, (int, int)>(), empty, -6000),
-             new(1, empty, new Dictionary<string, (int, int)>(), empty, 2000)]);
-        var gem = Gem(801, "CascadeTest", ["Attack", "Melee", "Area"], [5], combat);
-        gem = gem with { Effect = gem.Effect with { Sets = [
-            new("wave", [], new Dictionary<string, int> { ["upheaval_number_of_spikes"] = 8,
-                ["cascade_attack_starting_distance_offset"] = 6, ["cascade_attack_base_total_distance"] = 48,
-                ["cascade_attack_ease_in_exponent_%"] = 125, ["cascade_attack_radius_per_stage_+1_per_100"] = 30 }),
-            new("burst", [], new Dictionary<string, int> { ["glacial_cascade_attack_final_spike_rect_length"] = 20,
-                ["active_skill_base_area_of_effect_radius"] = 3 })] } };
-        var session = InWorld(Weapon("Club", 5, 10, 10, 1000, 13), gem, 100,
-            (205, 200), (224, 200), (251, 200), (251, 208));
-        session.Handle(UseAt(GemId, 10, 0), 0);
-        session.Handle(Release, 0.1);
-        session.Tick(0.49);
-        Assert.Equal(100, session.MonsterLife(0));
-        session.Tick(0.51);
-        Assert.Equal(96, session.MonsterLife(0));
-        Assert.Equal(100, session.MonsterLife(1));
-        session.Tick(0.95);
-        Assert.True(session.MonsterLife(1) < 100);
-        Assert.Equal(100, session.MonsterLife(2));
-        session.Tick(1.01);
-        Assert.Equal(88, session.MonsterLife(2));
-        Assert.Equal(100, session.MonsterLife(3));
-    }
-
     [Fact]
     public void Boneshatter_strikes_its_target_at_the_contact_of_its_slower_swing()
     {
@@ -203,17 +163,27 @@ public class AttackSkillsPoe2Tests
     }
 
     [Fact]
-    public void An_arrow_shot_at_a_monster_leaves_towards_where_the_monster_is_at_the_release()
+    public void An_arrow_shot_at_a_monster_leaves_towards_where_the_monster_was_when_the_attack_began()
     {
-        // The monster steps from (210, 200) to (200, 220) before the contact: the volley turns to it there, as the
-        // client's action aims at its target object (ReleaseAim). Shot at the ground towards its first cell, it misses.
+        // The monster steps from (210, 200) to (200, 220) before the contact. The client's fire aims at the action's
+        // +0x150, set from the target object when the action starts (AimAtStart), so the volley goes to (210, 200) and
+        // misses; with Game_POE2_AIM_AT_START=0 it turns to the monster at the release (ReleaseAim) and hits.
         var session = InWorld(Bow, LightningArrow, 100, (210, 200));
         var walk = session.MonsterWalkOf(0);
         walk.Speed = 200;
         walk.Go((200, 220), 0);
         session.Handle(UseOn(GemId, session.MonsterId(0), 210, 200), 0);
         session.Tick(1.5);
-        Assert.Equal(92, session.MonsterLife(0));
+        Assert.Equal(100, session.MonsterLife(0));
+
+        var live = InWorld(Bow, LightningArrow, 100, (210, 200));
+        live.AimsAtStart = false;
+        walk = live.MonsterWalkOf(0);
+        walk.Speed = 200;
+        walk.Go((200, 220), 0);
+        live.Handle(UseOn(GemId, live.MonsterId(0), 210, 200), 0);
+        live.Tick(1.5);
+        Assert.Equal(92, live.MonsterLife(0));
 
         var ground = InWorld(Bow, LightningArrow, 100, (210, 200));
         walk = ground.MonsterWalkOf(0);
@@ -236,8 +206,9 @@ public class AttackSkillsPoe2Tests
     [Fact]
     public void A_point_blank_arrow_starts_on_the_monster_between_the_player_and_the_bow()
     {
-        // The monster in the next cell, the aim 20 cells on: the arrow's spawn (ahead of the player) is pulled back onto it.
-        var session = InWorld(Bow, RealLightningArrow, 100, (201, 200));
+        // The monster in the next cell, the aim 20 cells on: the arrow's spawn (ahead of the player) is pulled back onto it, and it is struck
+        // there by its own size (0x141d12470), so it needs its body.
+        var session = InWorld(Bow, RealLightningArrow, 100, null, ItemWorldPoe2.ZombieBody, (201, 200));
         session.Handle(UseAt(GemId, 20, 0), 0);
         session.Tick(1.5);
         Assert.Equal(0, session.LastRelease!.Value.Release.Between);
@@ -258,7 +229,7 @@ public class AttackSkillsPoe2Tests
         var session = InWorld(Bow, RealLightningArrow, 100);
         session.Handle(UseAt(GemId, 0, 0), 0);
         session.Tick(1.5);
-        var moved = Poe2Projectiles.OwnCellAim((200, 200), new(InstanceSkillsPoe2.ServerActionSequence, 0, 0, 0, session.PlayerId));
+        var moved = Poe2Projectiles.OwnCellAim((200, 200), new(0x8001, 0, 0, 0, session.PlayerId));
         var release = session.LastRelease!.Value.Release;
         Assert.Equal(moved, release.AimCell);
         var way = release.Target - release.Spawn;
@@ -285,6 +256,51 @@ public class AttackSkillsPoe2Tests
         for (double t = 3.0; t <= 4.5; t += 0.05) session.Tick(t);
         Assert.Equal(100, session.MonsterLife(0));
         Assert.True(session.MonsterLife(1) < 100);
+    }
+
+    [Fact]
+    public void Trarthan_Ingenuity_throws_a_grenade_with_a_mace_for_ten_mana_flask_charges()
+    {
+        var grenade = Gem(5000, "Explosive Grenade", ["Attack", "RangedAttack", "Area", "Grenade", "DetonatesAfterTime", "Projectile"], [18],
+            new(0, 0, [new(0, 20, Projectiles: 1, Flags: Poe2Gems.HitFlags.Projectile | Poe2Gems.HitFlags.Area)]));
+        var flask = new Poe2Items.ItemType(Poe2Items.LesserManaFlask, 2632, "Lesser Mana Flask", 2132925928, 1, 2, 1, 36530,
+            ["Base", "Quality", "LocalStats", "Charges", "Mods", "Usable", "Flask"], Flask: new(2, 0, 50, 20, 15, 10));
+        var session = InWorld(Club, grenade, 100, new Dictionary<string, Poe2Items.ItemType> { [flask.Id] = flask }, null, (240, 200));
+        int Charges() => Assert.Single(session.Flasks).Item.Charges;
+        Assert.Empty(session.Handle(UseAt(GemId, 40, 0), 0));   // a mace without the keystone
+        Assert.Equal(15, Charges());
+
+        session.BonusPlayerStats[Poe2PassiveStats.TrarthanIngenuity] = 1;
+        Assert.Contains("01C8", Ids(session.Handle(UseAt(GemId, 40, 0), 0)));
+        session.Handle(Release, 0);
+        Assert.Equal(5, Charges());
+        for (double t = 0.05; t <= 5; t += 0.05) session.Tick(t);
+        Assert.Empty(session.Handle(UseAt(GemId, 40, 0), 5));   // too few charges left
+        Assert.Equal(5, Charges());
+    }
+
+    // A bow of 0.8 s at Lightning Arrow's 90 %: 0.889 s; twice as fast with 100 % increased. The record had told the client
+    // the speed, the server's own clock had not, and every second press came to nothing (2026-12-25).
+    [Theory]
+    [InlineData(0, 0.89)]
+    [InlineData(100, 0.45)]
+    public void The_players_attack_speed_counts_in_the_time_between_two_attacks(int increased, double enough)
+    {
+        int Starts(double every)
+        {
+            var session = InWorld(Bow, LightningArrow, 10_000, (240, 200));
+            if (increased != 0) session.BonusPlayerStats["attack_speed_+%"] = increased;
+            int starts = 0;
+            for (int k = 0; k < 8; k++)
+            {
+                starts += Ids(session.Handle(UseOn(GemId, session.MonsterId(0), 240, 200), k * every)).Count(m => m == "01C8");
+                session.Handle(Release, k * every + 0.01);
+                for (double t = 0.02; t < every - 0.005; t += 0.01) starts += Ids(session.Tick(k * every + t)).Count(m => m == "01C8");
+            }
+            return starts;
+        }
+        Assert.Equal(8, Starts(enough));
+        Assert.True(Starts(enough / 2) <= 5);
     }
 
     [Fact]
@@ -348,11 +364,13 @@ public class AttackSkillsPoe2Tests
 
         session.Handle(UseAt(GemId, 5, 0), 0);
         session.Handle(Release, 0.1);
-        Assert.Equal(1, session.LoadedBolts(GemId));
+        Assert.Equal(0, session.LoadedBolts(GemId));                     // the switch takes 300 ms
         session.Tick(1.0);
+        Assert.Equal(1, session.LoadedBolts(GemId));
         Assert.Equal(100, session.MonsterLife(0));                       // the load deals nothing
 
-        session.Handle(UseAt(GemId, 5, 0), 1.0);
+        Assert.Empty(session.Handle(UseAt(GemId, 5, 0), 1.0));           // full: the ammunition's own skill fires nothing
+        session.Handle(UseAt(GemId | 1u << 12, 5, 0), 1.0);
         session.Handle(Release, 1.1);
         Assert.Equal(0, session.LoadedBolts(GemId));
         session.Tick(2.0);

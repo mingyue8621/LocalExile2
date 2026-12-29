@@ -11,30 +11,10 @@ public sealed partial class InstanceSessionPoe2
         var worn = EquipmentOf(click.InventoryId);
         var inventory = worn ?? (click.InventoryId == _mainInventory.InventoryId ? _mainInventory : null);
         if (inventory?.Find(click.ItemId) is not { } host
-            || !_itemTypesByHash.TryGetValue(host.Item.TypeHash, out var type)) return null;
-        if (!Poe2Items.IsBejewelled(type))
-        {
-            if (!click.Place || click.InherentSkill != byte.MaxValue || _cursor.Items.FirstOrDefault() is not { } stack
-                || !_itemTypesByHash.TryGetValue(stack.Item.TypeHash, out var rune) || rune.Socketable is null) return null;
-            if (click.Socket >= host.Item.Sockets.Count || host.Item.HasUnresolvedSocket || !host.Item.Identified
-                || host.Item.Foresight != 0 || Poe2ItemProperties.SocketedStats(rune, type).Count == 0) return [];
-            var selected = host.Item.Sockets[(int)click.Socket];
-            if (!selected.IsEmpty || selected.Colour != Poe2Crafting.AugmentSocketColour) return [];
-            // Use the same crafting restrictions as right-click, restricted to the clicked socket.
-            var context = new Poe2Crafting.Context(_modTable, _random)
-                { Data = CraftingData, TypeOf = id => _itemTypes.GetValueOrDefault(id) };
-            var result = Poe2Crafting.Apply(rune.Id, host.Item with { Sockets = [selected] }, type, context);
-            if (result?.Item.Sockets is not [var filled] || filled.Gem?.TypeHash != rune.Hash) return [];
-            var updated = host.Item.Sockets.ToArray();
-            updated[(int)click.Socket] = filled;
-            var spent = _cursor.Take(stack.Id, 1)!;
-            var replaced = inventory.Replace(host.Id, host.Item with { Sockets = updated })!;
-            ItemsChanged();
-            if (worn is null) return [spent, replaced];
-            ForgetCombatStats();
-            return [spent, replaced, .. EquipmentChanged()];
-        }
-        if (click.Socket >= host.Item.Sockets.Count) return [];
+            || !_itemTypesByHash.TryGetValue(host.Item.TypeHash, out var type) || !Poe2Items.IsBejewelled(type)) return null;
+        // "Mirrored copies cannot be modified": a copy's jewels are its own for good (inferred for its sockets), else each
+        // Mirror would hand out the jewels again.
+        if (host.Item.Mirrored || click.Socket >= host.Item.Sockets.Count) return [];
 
         int index = (int)click.Socket;
         var sockets = host.Item.Sockets.ToArray();
@@ -43,7 +23,8 @@ public sealed partial class InstanceSessionPoe2
         {
             if (!sockets[index].IsEmpty || _cursor.Items.FirstOrDefault() is not { } held
                 || held.Item.StackSize != 1 || !_itemTypesByHash.TryGetValue(held.Item.TypeHash, out var jewel)
-                || !Poe2Items.IsJewel(jewel) || _cursor.Remove(held.Id) is not { } gone) return [];
+                || !Poe2Items.IsJewel(jewel) || !Poe2Crafting.JewelAllowed(jewel.Hash, host.Item, type, _modTable, Poe2Uniques.Current)
+                || _cursor.Remove(held.Id) is not { } gone) return [];
             sockets[index] = sockets[index] with { Gem = held.Item };
             cursor = gone;
         }

@@ -28,8 +28,12 @@ public class StashTabsPoe2Tests
         3333, 1, 1, 1, 4100, ["Base", "Stack"], 10);
     static readonly Poe2Items.ItemType Key = new("Metadata/Items/Currency/Breach/BreachPinnacleKey", 1400, "Key",
         4444, 2, 2, 1, 4200, ["Base"]);
+    static readonly Poe2Items.ItemType Ring = new("Metadata/Items/Rings/Ring1", 1500, "Ring", 5555, 1, 1, 1, 4300, ["Base", "Mods"]);
+    static readonly Poe2Items.ItemType Mirror = new(Poe2Crafting.MirrorOfKalandra, 1600, "Mirror of Kalandra", 6666, 1, 1, 1, 4400,
+        ["Base", "Usable", "Stack"], 10);
     static readonly IReadOnlyDictionary<string, Poe2Items.ItemType> Types = new Dictionary<string, Poe2Items.ItemType>
-        { [Wisdom.Id] = Wisdom, [Transmute.Id] = Transmute, [Sword.Id] = Sword, [Gem.Id] = Gem, [Omen.Id] = Omen, [Key.Id] = Key };
+        { [Wisdom.Id] = Wisdom, [Transmute.Id] = Transmute, [Sword.Id] = Sword, [Gem.Id] = Gem, [Omen.Id] = Omen, [Key.Id] = Key,
+            [Ring.Id] = Ring, [Mirror.Id] = Mirror };
 
     // The data's shape (data/poe2/stash-layouts.json, scripts/re/poe2/stash_layouts.py): StashType sizes, a part of
     // ShopItemToStashId, a part of CurrencyStashTabLayout (Transmutation at slot 0, Wisdom at 14, the crafting slot at 25,
@@ -80,31 +84,6 @@ public class StashTabsPoe2Tests
     static byte[] MoveTab(ushort tab, ushort folder) =>
         new LoginWriter().U16(InstanceStashPoe2.MoveTabId).U8(0).U8(0).U16(tab).U16(folder).ToArray();
 
-    [Fact]
-    public void AffinitySettingsSurviveRenameAndReloadAndMoveBetweenTabs()
-    {
-        var saves = new Saves();
-        var session = InWorld(100, saves, bought: [new(1, "P"), new(3, "C"), new(9, "F"), new(18, "G"), new(19, "R")]);
-        var wire = Convert.FromHexString("010200000007011201010200000008011301");
-        var split = InstanceSessionPoe2.Split(wire, out var rest, Poe2WireIds.Client100);
-        Assert.Equal(wire.Length, rest);
-        Assert.Equal(2, split.Count);
-        Assert.Empty(InstanceSessionPoe2.Split(wire.AsSpan(0, 8), out _, Poe2WireIds.Client100));
-        foreach (var msg in split) Assert.Single(session.Handle(msg, 0));
-        session.Handle(Rename(7, "Gems"), 1);
-        var saved = saves.Tabs.Last().Tabs;
-        Assert.Equal(1u << 18, saved[3].Affinities);
-        Assert.Equal(1u << 19, saved[4].Affinities);
-        var restored = InWorld(100, bought: saved);
-        Assert.Equal(1u << 18, InstanceStashPoe2.Tabs(bought: restored.BoughtStashTabs)[7].Affinities);
-        restored.Handle(Convert.FromHexString("00F400000004011201"), 2);
-        Assert.Equal(0u, restored.BoughtStashTabs[3].Affinities);
-        Assert.Equal(1u << 18, restored.BoughtStashTabs[0].Affinities);
-        restored.Handle(Convert.FromHexString("00F400000004011200"), 3);
-        Assert.Equal(0u, restored.BoughtStashTabs[0].Affinities);
-        Assert.Equal(1u << 19, restored.BoughtStashTabs[4].Affinities);
-    }
-
     static byte[] Colour(ushort tab, uint colour) =>
         new LoginWriter().U16(InstanceStashTabsPoe2.ColourTabId).U8(0).U8(0).U16(tab).U32(0).U32(0).U32(colour).ToArray();
 
@@ -120,15 +99,27 @@ public class StashTabsPoe2Tests
         public readonly List<(IReadOnlyList<SavedStashTab> Tabs, uint? Points)> Tabs = [];
         public readonly List<IReadOnlyList<SavedStashFolder>> Folders = [];
         public readonly List<IReadOnlyList<SavedItem>> Stash = [];
+        /// <summary>Each item save as the Gateway writes it: the Merchant's ledger told before it goes with it.</summary>
+        public readonly List<(IReadOnlyList<SavedItem> Items, IReadOnlyList<SavedItem>? Stash, SavedMerchant? Merchant)> Written = [];
+        SavedMerchant? _merchant;
+        public void Merchant(SavedMerchant merchant) => _merchant = merchant;
+        public void Items(IReadOnlyList<SavedItem> items, IReadOnlyList<SavedItem>? stash = null)
+        {
+            if (stash is not null) Stash.Add(stash);
+            Written.Add((items, stash, _merchant));
+            _merchant = null;
+        }
     }
 
     static InstanceSessionPoe2 InWorld(uint points, Saves? saves = null, IEnumerable<SavedStashTab>? bought = null,
-        IEnumerable<SavedItem>? stash = null, IEnumerable<SavedItem>? items = null, IEnumerable<SavedStashFolder>? folders = null)
+        IEnumerable<SavedItem>? stash = null, IEnumerable<SavedItem>? items = null, IEnumerable<SavedStashFolder>? folders = null,
+        SavedMerchant? merchant = null, bool earnings = true)
     {
         var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58), walkSpeed: 10, itemTypes: Types,
-            items: items, stash: stash, onStashMove: saves is null ? null : (_, s) => saves.Stash.Add(s),
+            items: items, onItems: saves is null ? null : i => saves.Items(i), stash: stash, onStashMove: saves is null ? null : (i, s) => saves.Items(i, s),
             stashFolders: folders, onStashFolders: saves is null ? null : saves.Folders.Add,
-            stashTabs: bought, onStashTabs: saves is null ? null : (t, p) => saves.Tabs.Add((t, p)), stashLayouts: Layouts);
+            stashTabs: bought, onStashTabs: saves is null ? null : (t, p) => saves.Tabs.Add((t, p)), stashLayouts: Layouts)
+        { MerchantLedger = new(merchant), OnMerchantWithItems = saves is null ? null : saves.Merchant, EarningsOn = earnings };
         session.SetUpShop(points, null, Otter, null);
         session.SetUpShopBundles(Bundles);
         session.Handle(AreaGenerated, 0);
@@ -203,7 +194,7 @@ public class StashTabsPoe2Tests
     [InlineData("PremiumStashTab", 40u, true, 100u, InstanceShopPoe2.NotEnoughPoints)]   // guild
     [InlineData("PremiumStashTab", 40u, false, 39u, InstanceShopPoe2.NotEnoughPoints)]
     [InlineData("GuildStashTab", 40u, true, 100u, InstanceShopPoe2.NotEnoughPoints)]     // a guild tab without a guild
-    [InlineData("UpgradeToPremiumStashTab", 15u, false, 1000u, InstanceShopPoe2.DoesNotExist)]   // no ShopItemToStashId row
+    [InlineData("UpgradeToPremiumStashTab", 15u, false, 14u, InstanceShopPoe2.NotEnoughPoints)]
     public void A_refused_tab_purchase_changes_nothing(string item, uint price, bool guild, uint points, ushort code)
     {
         var saves = new Saves();
@@ -213,6 +204,104 @@ public class StashTabsPoe2Tests
         Assert.Equal(points, session.ShopPoints);
         Assert.Equal(InstanceStashPoe2.TabCount, session.StashTabCount);
         Assert.Empty(saves.Tabs);
+    }
+
+    const string Upgrade = "UpgradeToPremiumStashTab";
+
+    [Fact]
+    public void A_free_tab_upgrade_keeps_the_same_cells_and_folder_on_reload()
+    {
+        var saves = new Saves();
+        SavedItem[] items = [new(0x800, 11, 11, Wisdom.Hash, 9), new(Tab5, 9, 8, Sword.Hash, 1)];
+        SavedStashFolder[] folders = [new("Old", [0, 5])];
+        var s = InWorld(100, saves, [MerchantsTab, new(0, "Keep")], items, folders: folders);
+        var before = s.SavedStash;
+        var purchased = s.Handle(Purchase(Upgrade, 15), 1);
+        Assert.Equal(["014E", "014A", "0141"], Ids(purchased));
+        var tab = ReadTabList(purchased[0])[0];
+        Assert.Equal((0x800u, "1", (ushort)5, (byte)1), (tab.Inventory, tab.Name, tab.Parent, tab.Type));
+        Assert.NotEqual(0, tab.Flags & (byte)InstanceStash.TabFlags.Premium);
+        Assert.Equal(6, s.StashTabCount);
+        Assert.Equal(2, s.BoughtStashTabs.Count);
+        Assert.Equal(85u, Assert.Single(saves.Tabs).Points);
+        Assert.Equal(85u, s.ShopPoints);
+        Assert.Equal(before, s.SavedStash);
+        s.Handle(Rename(0, "Stones"), 2);
+        s.Handle(Colour(0, 0xffaa66), 3);
+        Assert.Equal([InstanceShopPoe2.PurchaseResult(InstanceShopPoe2.NotEnoughPoints)],
+            s.Handle(Purchase("StashTabBundle", 150), 4));
+        Assert.Equal(3, saves.Tabs.Count);
+        var restored = InWorld(85, bought: saves.Tabs.Last().Tabs, stash: s.SavedStash, folders: folders);
+        var tabs = ReadTabList(Assert.Single(restored.Handle(Rename(1, "Denied"), 5)));
+        Assert.Equal((0x800u, "Stones", 0xffaa66u, (byte)1, (ushort)5),
+            (tabs[0].Inventory, tabs[0].Name, tabs[0].Colour, tabs[0].Type, tabs[0].Parent));
+        Assert.Equal("2", tabs[1].Name);
+        Assert.Equal((Tab5, "Keep"), (tabs[4].Inventory, tabs[4].Name));
+        Assert.Equal(before, restored.SavedStash);
+        Assert.Equal(6, restored.StashTabCount);
+    }
+
+    [Fact]
+    public void Four_free_then_paid_ordinary_upgrades_skip_special_and_merchant_slots_and_stop()
+    {
+        var saves = new Saves();
+        var s = InWorld(1000, saves, [MerchantsTab, new(3, "Currency"), new(0, "My gear", 808)],
+            [new(0x806, 0, 0, Sword.Hash, 1)]);
+        var expected = s.SavedStash;
+        for (int i = 0; i < 5; i++)
+        {
+            var reply = s.Handle(Purchase(Upgrade, 15), i + 1);
+            Assert.Equal(["014E", "014A", "0141"], Ids(reply));
+            Assert.Equal(7, s.StashTabCount);
+            Assert.Equal(3, s.BoughtStashTabs.Count);
+            Assert.Equal(Math.Min(i + 1, 4), s.UpgradedFreeTabs.Count);
+            Assert.Equal(expected, s.SavedStash);
+            Assert.Equal((uint)(1000 - 15 * (i + 1)), s.ShopPoints);
+        }
+        Assert.Equal(MerchantsTab, s.BoughtStashTabs[0]);
+        Assert.Equal(new SavedStashTab(3, "Currency"), s.BoughtStashTabs[1]);
+        Assert.Equal(new SavedStashTab(1, "My gear", 808), s.BoughtStashTabs[2]);
+        Assert.Equal([InstanceShopPoe2.PurchaseResult(InstanceShopPoe2.DoesNotExist)], s.Handle(Purchase(Upgrade, 15), 6));
+        Assert.Equal(925u, s.ShopPoints);
+        Assert.Equal(5, saves.Tabs.Count);
+        s.Handle(Purchase("StashTabBundle", 150), 7);
+        Assert.Equal(775u, s.ShopPoints);
+        var kept = System.Text.Json.JsonSerializer.Deserialize<List<SavedStashTab>>(
+            System.Text.Json.JsonSerializer.Serialize(saves.Tabs.Last().Tabs))!;
+        var after = InWorld(775, bought: kept, stash: s.SavedStash);
+        Assert.Equal(13, after.StashTabCount);
+        Assert.Equal(4, after.UpgradedFreeTabs.Count);
+        Assert.Equal(expected, after.SavedStash);
+        var firstNew = ReadTabList(after.Handle(Purchase(Upgrade, 15), 8)[0])[6];
+        Assert.Equal((0x807u, (byte)1), (firstNew.Inventory, firstNew.Type));
+    }
+
+    [Fact]
+    public void Unknown_selector_and_failed_upgrade_save_change_neither_points_nor_tab()
+    {
+        var s = new InstanceSessionPoe2(new PlayerObjectPoe2(200, 200, Life: 58), stashLayouts: Layouts,
+            onStashTabs: (_, _) => throw new IOException("queue unavailable"));
+        s.SetUpShop(100, null, null, null);
+        s.Handle(AreaGenerated, 0);
+        var targeted = new LoginWriter().U16(InstanceShopPoe2.PurchaseId).U8(0).WStr(Upgrade).WStr("3").U32(15).U8(0).ToArray();
+        Assert.Equal([InstanceShopPoe2.PurchaseResult(InstanceShopPoe2.DoesNotExist)], s.Handle(targeted, 1));
+        Assert.Equal(InstanceShopPoe2.PurchaseResult(InstanceShopPoe2.DoesNotExist), s.Handle(Purchase(Upgrade, 15), 2)[^1]);
+        Assert.Equal(100u, s.ShopPoints);
+        Assert.Empty(s.UpgradedFreeTabs);
+        Assert.Equal(4, s.StashTabCount);
+        Assert.Equal((byte)0, ReadTabList(Assert.Single(s.Handle(Rename(0, "Denied"), 3)))[0].Type);
+    }
+
+    [Fact]
+    public void Existing_tab_can_upgrade_even_at_the_stash_limit()
+    {
+        var s = InWorld(15, bought: Enumerable.Repeat(new SavedStashTab(0, "N"),
+            InstanceStashTabsPoe2.MaxTabs - InstanceStashPoe2.TabCount));
+        var sent = s.Handle(Purchase(Upgrade, 15), 1);
+        Assert.Equal(InstanceShopPoe2.PurchaseResult(InstanceShopPoe2.Success), sent[^1]);
+        Assert.Equal(0u, s.ShopPoints);
+        Assert.Equal(InstanceStashTabsPoe2.MaxTabs, s.StashTabCount);
+        Assert.Single(s.UpgradedFreeTabs);
     }
 
     [Fact]
@@ -330,8 +419,9 @@ public class StashTabsPoe2Tests
         var none = InWorld(0);
         Assert.Equal(["0018"], Ids(none.Handle(Chat("/merchant"), 1)));
         var session = InWorld(0, bought: [new(InstanceStashPoe2.TradeStash, "M")]);
-        // The Sales History (0x2e1, not new; empty: nothing sold yet), then the panel.
-        Assert.Equal([InstanceAsyncTradePoe2.SoldItems([], isNew: false), InstanceWaypointsPoe2.OpenUi(0x49)], session.Handle(Chat(" /Merchant "), 1));
+        // The Sales History (0x2e1, not new; empty: nothing sold yet), the Earnings (0x2e2, wave 110), then the panel.
+        Assert.Equal([InstanceAsyncTradePoe2.SoldItems([], isNew: false), InstanceAsyncTradePoe2.Earnings([]), InstanceWaypointsPoe2.OpenUi(0x49)],
+            session.Handle(Chat(" /Merchant "), 1));
     }
 
     // Wave 109: the Merchant's tabs' prices (C→S 0x1bb / 0x1bc, the client's price dialog) and the local buyer.
@@ -397,21 +487,137 @@ public class StashTabsPoe2Tests
         Assert.Null(session.StashTab(4).Single().Item.Note);
         session.Handle(SetPrice(Tab4, session.StashTab(4).Single().Id, "~b/o 50 transmute"), 1);
 
-        // /merchant sell: the sword leaves the tab, 50 Transmutation Orbs (stacks of 40) arrive, 0x2e1 tells it.
+        // /merchant sell: the sword leaves the tab, 0x2e1 tells it, and the 50 Transmutation Orbs go to the Earnings
+        // (0x2e2, wave 110).
         var sold = session.Handle(Chat("/merchant sell"), 1);
-        Assert.Equal(["00DE", "00DE", "00DE", "02E1"], Ids(sold));
+        Assert.Equal(["00DE", "02E1", "02E2"], Ids(sold));
         Assert.Empty(session.StashTab(4));
-        Assert.Equal(50, session.MainInventory.Where(e => e.Item.TypeHash == Transmute.Hash).Sum(e => e.Item.StackSize));
-        var r = new LoginReader(sold[^1]);
+        Assert.Equal(InstanceAsyncTradePoe2.Earnings([(Transmute.Hash, 50)]), sold[^1]);
+        Assert.Empty(session.MainInventory);
+        var r = new LoginReader(sold[^2]);
         Assert.Equal((InstanceAsyncTradePoe2.SoldItemsId, (byte)0, 1u), (r.U16(), r.U8(), r.CompactUInt()));
-        r.RawU64();
+        Assert.Equal(1ul, r.RawU64());   // the sale's number: the client never reads it
         Assert.Equal((Transmute.Hash, 50u, (byte)1), (r.U32(), r.U32(), r.U8()));
         r.Blob();
         Assert.Equal(1, r.U8());   // new: the notification
         Assert.Single(session.MerchantLedger.Sales);
 
+        // The Sales History panel asks for the history once (C→S 0x2e0): 0x2e1, not new.
+        Assert.Equal([InstanceAsyncTradePoe2.SoldItems([new(1, Transmute.Hash, 50, listed.Item with { Note = "~b/o 50 transmute" })], isNew: false)],
+            session.Handle([0x02, 0xe0, 0], 1));
+        // 45 orbs taken out of the Earnings (C→S 0x2e4): stacks of 40 and 5 in the main inventory, 5 left.
+        var take = Withdraw(Transmute.Hash, 45);
+        var taken = session.Handle(take, 1);
+        Assert.Equal(["00DE", "00DE", "02E2"], Ids(taken));
+        Assert.Equal(45, session.MainInventory.Where(e => e.Item.TypeHash == Transmute.Hash).Sum(e => e.Item.StackSize));
+        Assert.Equal(InstanceAsyncTradePoe2.Earnings([(Transmute.Hash, 5)]), taken[^1]);
+        // More than is left: only what is there.
+        session.Handle(take, 1);
+        Assert.Equal(50, session.MainInventory.Where(e => e.Item.TypeHash == Transmute.Hash).Sum(e => e.Item.StackSize));
+        Assert.Empty(session.MerchantLedger.Earnings);
+
         // Nothing left to sell: a chat line.
         Assert.Equal(["0018"], Ids(session.Handle(Chat("/merchant sell"), 1)));
+    }
+
+    static byte[] Withdraw(uint currency, uint amount) =>
+        new LoginWriter().U16(InstanceAsyncTradePoe2.WithdrawEarningsId).U8(0).U32(currency).U32(amount).U8(0).U8(0).ToArray();
+
+    static readonly SavedStashTab MerchantsTab = new(InstanceStashPoe2.TradeStash, "M");
+
+    // A restart of the servers: the next session has nothing but what was written.
+    [Fact]
+    public void The_earnings_and_the_sales_history_are_saved_with_the_items_and_paid_out_once()
+    {
+        var saves = new Saves();
+        SavedItem sword = new(Tab4, 0, 0, Sword.Hash, 1, Note: "~b/o 50 transmute");
+        InWorld(0, saves, bought: [MerchantsTab], stash: [sword]).Tick(0);
+
+        var sale = Assert.Single(saves.Written);   // the sold item out of the stash and its price, in one write
+        Assert.Empty(sale.Stash!);
+        Assert.Equal([new SavedEarning(Transmute.Hash, 50)], sale.Merchant!.Earnings);
+        Assert.Equal((1ul, Transmute.Hash, 50u, Sword.Hash), sale.Merchant.Sales!.Select(s => (s.Number, s.Currency, s.Amount, s.Item.TypeHash)).Single());
+
+        var again = InWorld(0, saves, bought: [MerchantsTab], stash: sale.Stash, items: sale.Items, merchant: Reloaded(sale.Merchant));
+        Assert.DoesNotContain("02E1", Ids(again.Tick(0)));
+        Assert.Equal([InstanceAsyncTradePoe2.SoldItems([new(1, Transmute.Hash, 50, Poe2Items.Create(Sword) with { Note = "~b/o 50 transmute" })], isNew: false),
+            InstanceAsyncTradePoe2.Earnings([(Transmute.Hash, 50)]), InstanceWaypointsPoe2.OpenUi(0x49)], again.Handle(Chat("/merchant"), 1));
+        again.Handle(Withdraw(Transmute.Hash, 45), 1);
+
+        var paid = saves.Written[^1];
+        Assert.Equal(2, saves.Written.Count);
+        Assert.Null(paid.Stash);   // the stash did not change: the inventory and the Earnings alone
+        Assert.Equal(45, paid.Items.Where(i => i.TypeHash == Transmute.Hash).Sum(i => i.Stack));
+        Assert.Equal([new SavedEarning(Transmute.Hash, 5)], paid.Merchant!.Earnings);
+
+        var last = InWorld(0, saves, bought: [MerchantsTab], items: paid.Items, merchant: Reloaded(paid.Merchant));
+        last.Handle(Withdraw(Transmute.Hash, 45), 1);
+        last.Handle(Withdraw(Transmute.Hash, 45), 1);
+        Assert.Equal(50, last.MainInventory.Sum(e => e.Item.StackSize));
+        Assert.Empty(saves.Written[^1].Merchant!.Earnings!);
+        Assert.Single(saves.Written[^1].Merchant!.Sales!);   // the history stays
+
+        static SavedMerchant Reloaded(SavedMerchant merchant) =>
+            System.Text.Json.JsonSerializer.Deserialize<SavedMerchant>(System.Text.Json.JsonSerializer.Serialize(merchant))!;
+    }
+
+    [Fact]
+    public void A_ledger_goes_on_from_its_saved_sales_and_keeps_an_item_the_data_does_not_know()
+    {
+        var saves = new Saves();
+        var session = InWorld(0, saves, bought: [MerchantsTab], stash: [new(Tab4, 0, 0, Sword.Hash, 1, Note: "~b/o 3 wisdom")],
+            merchant: new([new(Wisdom.Hash, 4)], [new(7, Wisdom.Hash, 4, new(Tab4, 0, 0, 987654, 1))]));
+
+        session.Tick(0);
+
+        var saved = saves.Written.Single().Merchant!;
+        Assert.Equal([new SavedEarning(Wisdom.Hash, 7)], saved.Earnings);
+        Assert.Equal([(7ul, 987654u), (8ul, Sword.Hash)], saved.Sales!.Select(s => (s.Number, s.Item.TypeHash)));
+        var history = new LoginReader(session.Handle([0x02, 0xe0, 0], 1).Single());
+        Assert.Equal((InstanceAsyncTradePoe2.SoldItemsId, (byte)0, 1u), (history.U16(), history.U8(), history.CompactUInt()));
+        Assert.Empty(new Poe2MerchantLedger(null).Earnings);   // an older save
+        Assert.Empty(new Poe2MerchantLedger(new()).Sales);
+    }
+
+    [Fact]
+    public void A_withdrawal_fills_the_stacks_of_a_full_inventory()
+    {
+        // 12 × 5 cells: 38 of 40 orbs in the first, a gem in each of the others.
+        List<SavedItem> full = [new(Main, 0, 0, Transmute.Hash, 38),
+            .. Enumerable.Range(1, 59).Select(i => new SavedItem(Main, (byte)(i % 12), (byte)(i / 12), Gem.Hash, 1))];
+        SavedMerchant fifty = new([new(Transmute.Hash, 50)]);
+        var session = InWorld(0, items: full, merchant: fifty);
+
+        var taken = session.Handle(Withdraw(Transmute.Hash, 5), 1);
+        Assert.Equal(["00DE", "02E2"], Ids(taken));
+        Assert.Equal(InstanceAsyncTradePoe2.Earnings([(Transmute.Hash, 48)]), taken[^1]);
+        Assert.Equal(40, session.MainInventory.Single(e => e.Item.TypeHash == Transmute.Hash).Item.StackSize);
+        Assert.Equal([InstanceAsyncTradePoe2.Earnings([(Transmute.Hash, 48)])], session.Handle(Withdraw(Transmute.Hash, 5), 1));   // no room at all
+
+        // One free cell: a stack there, and what the stacks still take.
+        session = InWorld(0, items: full[..^1], merchant: fifty);
+        session.Handle(Withdraw(Transmute.Hash, 50), 1);
+        Assert.Equal([40, 40], session.MainInventory.Where(e => e.Item.TypeHash == Transmute.Hash).Select(e => (int)e.Item.StackSize));
+        Assert.Equal((Transmute.Hash, 8u), session.MerchantLedger.Earnings.Single());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_price_beyond_any_stack_stops_no_other_sale(bool earnings)
+    {
+        var saves = new Saves();
+        SavedItem Listed(byte x, string note) => new(Tab4, x, 0, Sword.Hash, 1, Note: note);
+        var session = InWorld(0, saves, bought: [MerchantsTab], earnings: earnings,
+            stash: [Listed(0, "~b/o 3 wisdom"), Listed(1, $"~b/o {int.MaxValue} transmute"), Listed(2, "~b/o 3 wisdom")]);
+
+        var sent = session.Tick(0);
+
+        Assert.Contains("02E1", Ids(sent));
+        Assert.Equal(earnings ? 0 : 1, saves.Written.Single().Stash!.Count);   // the bag cannot hold that price: it stays listed
+        (uint, uint)[] earned = earnings ? [(Wisdom.Hash, 6u), (Transmute.Hash, (uint)int.MaxValue)] : [];
+        Assert.Equal(earned, session.MerchantLedger.Earnings);
+        Assert.Equal(earnings ? 0 : 6, session.MainInventory.Sum(e => e.Item.StackSize));
     }
 
     [Fact]
@@ -419,7 +625,7 @@ public class StashTabsPoe2Tests
     {
         SavedItem listed = new(Tab4, 0, 0, Sword.Hash, 1, Note: "~b/o 3 wisdom");
         var saves = new Saves();
-        var session = InWorld(0, saves, bought: [new(InstanceStashPoe2.TradeStash, "M")], stash: [listed]);
+        var session = InWorld(0, saves, bought: [new(InstanceStashPoe2.TradeStash, "M")], stash: [listed], earnings: false);
         session.Tick(0);   // sold: three scrolls in the backpack, one history entry
         int saved = saves.Stash.Count;
 
@@ -446,12 +652,15 @@ public class StashTabsPoe2Tests
         Assert.Equal("~b/o 3 wisdom", session.StashTab(4).Single().Item.Note);   // restored with its note
         Assert.Contains("02E1", Ids(session.Tick(0)));
         Assert.DoesNotContain("02E1", Ids(session.Tick(1)));
-        Assert.Equal(3, session.MainInventory.Single().Item.StackSize);
+        Assert.Equal(3u, session.MerchantLedger.Earnings.Single().Amount);
 
         var off = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58), walkSpeed: 10, itemTypes: Types,
-            stash: [listedSword], stashTabs: [new(InstanceStashPoe2.TradeStash, "M")], stashLayouts: Layouts) { MerchantSales = false };
+            stash: [listedSword], stashTabs: [new(InstanceStashPoe2.TradeStash, "M")], stashLayouts: Layouts)
+            { MerchantSales = false, MerchantLedger = new(null), EarningsOn = true };
         off.Handle(AreaGenerated, 0);
-        Assert.DoesNotContain("02E1", Ids(off.Tick(0)));
+        var first = Ids(off.Tick(0));
+        Assert.DoesNotContain("02E1", first);
+        Assert.Contains("02E2", first);   // the Earnings still go out for the page
         Assert.Single(off.StashTab(4));
     }
 
@@ -532,10 +741,58 @@ public class StashTabsPoe2Tests
     }
 
     [Fact]
+    public void A_part_of_a_listed_stack_is_unlisted_and_the_rest_stays_for_sale()
+    {
+        var session = InWorld(0, bought: [MerchantsTab], stash: [new(Tab4, 0, 0, Transmute.Hash, 5, Note: "~b/o 3 wisdom")]);
+        session.Handle(Convert.FromHexString($"009900{Tab4:X8}{session.StashTab(4).Single().Id:X8}00000002000000"), 1);
+        Assert.Equal(((ushort)2, (string?)null), (session.Held!.Item.StackSize, session.Held.Item.Note));
+        var rest = session.StashTab(4).Single().Item;
+        Assert.Equal(((ushort)3, "~b/o 3 wisdom"), (rest.StackSize, rest.Note));
+    }
+
+    [Fact]
+    public void A_ctrl_right_click_out_of_a_merchants_tab_unlists_the_item()
+    {
+        var session = InWorld(0, bought: [MerchantsTab], stash: [new(Tab4, 0, 0, Sword.Hash, 1, Note: "~b/o 3 wisdom")]);
+        const byte bulk = 0x80;
+        session.Handle(QuickWithdraw(0, session.StashTab(4).Single().Id, (byte)(InstanceStashPoe2.TradeKind | bulk)), 1);
+        Assert.Empty(session.StashTab(4));
+        Assert.Null(session.MainInventory.Single().Item.Note);
+    }
+
+    [Fact]
+    public void An_item_swapped_out_of_a_merchants_tab_is_unlisted()
+    {
+        var session = InWorld(0, bought: [MerchantsTab], items: [new(Main, 0, 0, Gem.Hash, 1)],
+            stash: [new(Tab4, 0, 0, Sword.Hash, 1, Note: "~b/o 3 wisdom")]);
+        session.Handle(GridPickUp(Main, session.MainInventory.Single().Id), 1);
+        session.Handle(GridPlace(Tab4, 0, 0), 1);
+        Assert.Equal(Gem.Hash, session.StashTab(4).Single().Item.TypeHash);
+        Assert.Equal((Sword.Hash, (string?)null), (session.Held!.Item.TypeHash, session.Held.Item.Note));
+    }
+
+    [Fact]
+    public void A_listed_item_is_not_mirrored_and_an_unlisted_one_gives_a_plain_copy()
+    {
+        var session = InWorld(0, bought: [MerchantsTab], items: [new(Main, 0, 0, Mirror.Hash, 1)],
+            stash: [new(Tab4, 0, 0, Ring.Hash, 1, Note: "~b/o 3 wisdom")]);
+        IReadOnlyList<byte[]> UseMirror() =>
+            session.Handle(Convert.FromHexString($"008F00{Main:X8}{session.MainInventory.Single().Id:X8}{Tab4:X8}{session.StashTab(4).Single().Id:X8}"), 1);
+        Assert.Empty(UseMirror());                          // ItemErrorInAsyncTrade: a listed item cannot be modified
+        Assert.Equal(Mirror.Hash, session.MainInventory.Single().Item.TypeHash);
+        Assert.Equal("~b/o 3 wisdom", session.StashTab(4).Single().Item.Note);
+
+        session.Handle(SetPrice(Tab4, session.StashTab(4).Single().Id, null), 1);
+        Assert.NotEmpty(UseMirror());
+        var copy = session.MainInventory.Single().Item;
+        Assert.Equal((Ring.Hash, true, (string?)null), (copy.TypeHash, copy.Mirrored, copy.Note));
+    }
+
+    [Fact]
     public void Splitting_a_merchant_stack_does_not_copy_its_price_onto_a_second_listing()
     {
         var session = InWorld(0, bought: [new(InstanceStashPoe2.TradeStash, "M")],
-            stash: [new(Tab4, 0, 0, Transmute.Hash, 3, Note: "~b/o 2 wisdom")]);
+            stash: [new(Tab4, 0, 0, Transmute.Hash, 3, Note: "~b/o 2 wisdom")], earnings: false);
         var listed = Assert.Single(session.StashTab(4));
         var split = new LoginWriter().U16(InstanceItemsPoe2.GridStackPickUpId).U8(0).U32(Tab4)
             .U32(listed.Id).U32(1).U8(0).U16(0).ToArray();
@@ -951,12 +1208,15 @@ public class StashTabsPoe2Tests
             Assert.True(renamed.Ok);
             Assert.Equal(60u, resolved.ShopPoints);                  // the rename kept the purchase's points
             Assert.Equal([new SavedStashTab(InstanceStashTabsPoe2.PremiumStash, "Maps", 7)], resolved.StashTabs);
-            var configured = new SavedStashTab(InstanceStashTabsPoe2.PremiumStash, "Maps", 7, 1u << 18);
+            var starter = new SavedStashTab(InstanceStashTabsPoe2.PremiumStash, "First", 0x123456, FreeTab: 0);
             Assert.True(directory.Handle(new() { Op = "set_stash_tabs", Ticket = info.U32_38,
-                StashTabs = [configured] }).Ok);
-            var again = directory.Handle(new() { Op = "resolve", Ticket = info.U32_38 });
-            Assert.Equal([configured], again.StashTabs);
-            Assert.Equal(60u, again.ShopPoints);
+                Session = resolved.Session, StashTabs = [.. resolved.StashTabs!, starter], StashTabPoints = 45 }).Ok);
+            var saved = accounts.GetAccount(account.Id)!;
+            Assert.Equal(45u, saved.Poe2ShopPoints);
+            Assert.Single(saved.Poe2StashTabs!);
+            Assert.Equal(starter, Assert.Single(saved.Poe2FreeTabUpgrades!));
+            var next = directory.Handle(new() { Op = "resolve", Ticket = info.U32_38 });
+            Assert.Equal([.. resolved.StashTabs!, starter], next.StashTabs);
             Assert.False(accounts.SetStashTabs("Nobody", [], null).Ok);
         }
         finally
@@ -964,5 +1224,66 @@ public class StashTabsPoe2Tests
             db.Dispose();
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(6, true)]
+    public void A_bundle_of_six_tabs_is_sold_whole_or_not_at_all_at_the_limit(int room, bool sold)
+    {
+        var saves = new Saves();
+        var bought = Enumerable.Repeat(new SavedStashTab(InstanceStashTabsPoe2.NormalStash, "x"), InstanceStashTabsPoe2.MaxTabs - InstanceStashPoe2.TabCount - room).ToList();
+        var session = InWorld(1000, saves, bought: bought);
+
+        var sent = session.Handle(Purchase("StashTabBundle", 150), 1);
+
+        Assert.Equal(InstanceShopPoe2.PurchaseResult(sold ? InstanceShopPoe2.Success : InstanceShopPoe2.DoesNotExist), sent[^1]);
+        Assert.Equal(sold ? 850u : 1000u, session.ShopPoints);
+        Assert.Equal(InstanceStashTabsPoe2.MaxTabs - (sold ? 0 : room), session.StashTabCount);
+        if (!sold) { Assert.Single(sent); Assert.Empty(saves.Tabs); return; }
+        var (tabs, points) = Assert.Single(saves.Tabs);
+        Assert.Equal((bought.Count + 6, 850u), (tabs.Count, points));
+        var again = InWorld(850, bought: tabs);
+        Assert.Equal(InstanceStashTabsPoe2.MaxTabs, again.StashTabCount);
+        Assert.Equal([InstanceShopPoe2.PurchaseResult(InstanceShopPoe2.DoesNotExist)], again.Handle(Purchase("StashTabBundle", 150), 1));
+        Assert.Equal(850u, again.ShopPoints);
+    }
+
+    [Fact]
+    public void Two_premium_tabs_of_one_name_keep_their_own_colour_and_items_through_a_folder_and_a_reload()
+    {
+        var saves = new Saves();
+        var session = InWorld(0, saves, bought: [new(InstanceStashTabsPoe2.PremiumStash, "a"), new(InstanceStashTabsPoe2.PremiumStash, "b")],
+            stash: [new(Tab4, 1, 1, Ring.Hash, 1), new(Tab5, 2, 2, Wisdom.Hash, 7)]);
+        session.Handle(Rename(4, "Maps"), 1);
+        session.Handle(Rename(5, "Maps"), 1);
+        session.Handle(Colour(4, 0x112233), 1);
+        session.Handle(Colour(5, 0x445566), 1);
+        session.Handle(MoveTab(5, 5), 1);
+
+        for (int visit = 0; visit < 2; visit++)
+        {
+            var next = InWorld(0, saves, bought: saves.Tabs[^1].Tabs, stash: session.SavedStash, folders: saves.Folders[^1]);
+            Assert.Equal([new SavedStashTab(InstanceStashTabsPoe2.PremiumStash, "Maps", 0x112233), new(InstanceStashTabsPoe2.PremiumStash, "Maps", 0x445566)], next.BoughtStashTabs);
+            var tabs = InstanceStashPoe2.Tabs(saves.Folders[^1], next.BoughtStashTabs);
+            Assert.Equal((0x112233u, InstanceStashPoe2.NoFolder), (tabs[4].U2c, tabs[4].Parent));
+            Assert.Equal((0x445566u, (ushort)6), (tabs[5].U2c, tabs[5].Parent));
+            Assert.Equal([new SavedItem(Tab4, 1, 1, Ring.Hash, 1), new SavedItem(Tab5, 2, 2, Wisdom.Hash, 7)], next.SavedStash.OrderBy(s => s.InventoryId));
+            session = next;
+        }
+        session.Handle(Colour(5, 0x778899), 1);                             // and one is changed without the other
+        Assert.Equal([0x112233u, 0x778899u], session.BoughtStashTabs.Select(t => t.Colour));
+    }
+
+    [Fact]
+    public void A_deposit_larger_than_the_slots_room_fills_the_slot_and_goes_on_into_the_spare_stack()
+    {
+        // The slot holds 35 of 40 and the spare cell 30 of 40: fifteen units of room for the twelve.
+        var saves = new Saves();
+        var session = InWorld(0, saves, bought: [new(InstanceStashTabsPoe2.CurrencyStash, "Currency")],
+            stash: [new(Tab4, 14, 0, Wisdom.Hash, 35), new(Tab4, 27, 0, Wisdom.Hash, 30)], items: [new(Main, 0, 0, Wisdom.Hash, 12)]);
+        session.Handle(new LoginWriter().U16(InstanceStashPoe2.QuickDepositId).U8(0).U16(4).U32(session.MainInventory.Single().Id).U8(0).U16(0).U32(0).U32(0).ToArray(), 1);
+        Assert.Equal([new SavedItem(Tab4, 14, 0, Wisdom.Hash, 40), new SavedItem(Tab4, 27, 0, Wisdom.Hash, 37)], session.SavedStash.OrderBy(s => s.X));
+        Assert.Empty(session.MainInventory);
     }
 }

@@ -1,4 +1,5 @@
 using GameServer.Core.Accounts;
+using GameServer.Core.Protocol;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Core.World;
 
@@ -62,6 +63,18 @@ public class GroundEffectsPoe2Tests
     public class Table_
     {
         [Fact]
+        public void An_art_whose_model_is_no_file_of_the_client_is_not_sent()
+        {
+            var table = Poe2GroundEffects.Parse(Json);
+            table.ModelExists = ao => !ao.EndsWith("MudBurrower/acidic_ground.ao", StringComparison.Ordinal);
+            Assert.Equal(155, table.Art("CausticCloud", 1000)!.Row);
+            table.ModelExists = ao => !ao.EndsWith("grd_Burning01.ao", StringComparison.Ordinal);
+            Assert.Equal(0, table.Art("IgnitedGround")!.Row);
+            table.ModelExists = _ => false;
+            Assert.Null(table.Art("ChilledGround"));
+        }
+
+        [Fact]
         public void The_art_is_the_kinds_PoE2_row_of_the_variation_else_its_variation_0()
         {
             Assert.Equal(1, Table.Art("IgnitedGround")!.Row);                    // version 2 before the old art
@@ -110,44 +123,34 @@ public class GroundEffectsPoe2Tests
     }
 
     [Fact]
-    public void Visible_ground_writes_empty_stats_after_buffs_before_tasks_on_1_0()
+    public void The_objects_blob_is_its_types_components()
     {
         var o = new GroundEffectObjectPoe2(10, 20, 174, 13.8, 10f, "a.ao", Team: 1);
         Assert.Equal(Convert.FromHexString(
             "0200" +                                          // flags (wake zone), no base data
             "0A000000" + "14000000" + "00000000" + "0100" + "000000" +   // Positioned
             "01" + "04000000" + "61002E0061006F00" +          // Animated: the .ao
-            "AE00" + (Protocol.Poe2Build.Is100 ? "0101" + "00002041" + "0000803F" : "41" + "00002041") +
-            "0E" + "00" + "00000000" +                        // radius 14, animation 0 at 0
+            // GroundEffect: row 174, flags, 10 s (1.0: and the rate 1), radius 14, animation 0 at 0
+            "AE00" + (Poe2Build.Is100 ? "0101" + "00002041" + "0000803F" : "41" + "00002041") + "0E" + "00" + "00000000" +
             "0000" +                                          // Buffs
-            (Protocol.Poe2Build.Is100 ? "00000000000000" : "") + // Stats
+            (Poe2Build.Is100 ? "00000000000000" : "") +       // Stats, new in 1.0's .ot: none (its client read past the end without)
             "00"), o.Blob());                                 // tasks
-        string[] expected = ["Positioned", "BaseEvents", "Animated", "GroundEffect", "Buffs"];
-        if (Protocol.Poe2Build.Is100) expected = [.. expected, "Stats"];
-        Assert.Equal(expected, GroundEffectObjectPoe2.Components);
+        string[] old = ["Positioned", "BaseEvents", "Animated", "GroundEffect", "Buffs"];
+        Assert.Equal(Poe2Build.Is100 ? [.. old, "Stats"] : old, GroundEffectObjectPoe2.Components);
         Assert.Equal(255, new GroundEffectObjectPoe2(0, 0, 1, 900, 1).RadiusByte);
         Assert.Equal(1, new GroundEffectObjectPoe2(0, 0, 1, 0.2, 1).RadiusByte);
     }
 
     [Fact]
-    public void Ghostflame_sends_visible_fire_with_a_complete_100_ground_header_and_damage()
+    public void A_monsters_ground_reserves_nightguard_with_Embrace_the_Night()
     {
-        if (!Protocol.Poe2Build.Is100) return;
         var s = Player(objects: true);
-        var skill = new Poe2Bosses.Skill(3126, "CGEWifeGhostflameBurning", "monster_cast_ground_effect_location",
-            1000, [], Stats: new Dictionary<string, int>
-            {
-                ["ground_fire_art_variation"] = 1016, ["base_skill_effect_duration"] = 10000,
-                ["active_skill_area_of_effect_radius_+%_final"] = -40,
-            });
-        var spec = InstanceSessionPoe2.BossGroundSpec(skill, (200, 200), (80, 80), "boss:2:" + skill.Id)!;
-        var create = Assert.Single(s.LayGround(spec, 0));
-        Assert.True(Is(create, 0x2f7));
-        // Read backwards past tasks, empty Stats, Buffs and Animated's five-byte suffix.
-        Assert.Equal(Convert.FromHexString("0101000020410000803F"), create[^26..^16]);
-        Assert.Equal((byte)Math.Round(spec.RadiusCells), create[^16]);
-        Run(s, 0.05, 1);
-        Assert.True(s.PlayerLife < 100);
+        s.BonusPlayerStats[Poe2PassiveStats.EmbraceTheNight] = 1;
+        int life = s.PlayerLife;
+        s.LayGround(new GroundSpecPoe2("CausticCloud", 1000, (200, 200), 10, 2, Hostile: true, PerSecond: 8, Key: "test"), 0);
+        Run(s, 0.05, 1.0);
+        Assert.Equal(life, s.PlayerLife);
+        Assert.InRange(s.NightguardReserved(1.0), 7, 9);
     }
 
     [Fact]
@@ -237,20 +240,22 @@ public class GroundEffectsPoe2Tests
         // Ice Nova at level 1: 2-4 cold round the player, radius 32, and its 8 s of chilled ground.
         static readonly Poe2Gems.Gem IceNova = SpellsPoe2Tests.SpellGem("IceNovaPlayer",
             ["Spell", "Damage", "Area", "Cold", "AreaSpell", "Nova", "Duration", "CreatesGroundEffect"], 700,
-            [new("IceNovaPlayer", ["is_area_damage"], new() { ["active_skill_base_area_of_effect_radius"] = 32, ["base_skill_effect_duration"] = 8000 },
+            [new("IceNovaPlayer", ["is_area_damage", "active_skill_consumes_a_cold_infusion"], new() { ["active_skill_base_area_of_effect_radius"] = 32, ["base_skill_effect_duration"] = 8000 },
                 new() { ["spell_minimum_base_cold_damage"] = 2, ["spell_maximum_base_cold_damage"] = 4 })]);
 
         static byte[] CastAt(int dx, int dy) =>
             Convert.FromHexString("01A500" + InstanceGemsPoe2.FirstGemSkillId.ToString("X8") + "0400FF00" + dx.ToString("X8") + dy.ToString("X8"));
 
         [Fact]
-        public void Ice_nova_leaves_chilled_ground_round_the_player_that_chills_the_monsters_in_it()
+        public void Ice_nova_with_a_cold_infusion_leaves_chilled_ground_round_the_player_that_chills_the_monsters_in_it()
         {
             Assert.True(InstanceSessionPoe2.SpellGroundHooks.ContainsKey("IceNovaPlayer"));
             var s = SpellsPoe2Tests.InWorld(IceNova, 1000, (215, 200), (300, 200));
             s.GroundEffectTable = Table;
             s.GroundEffectsEnabled = true;
             s.GroundObjects = true;
+
+            _ = s.GainInfusion(InfusionPoe2.Cold, 1, 0).Count();
 
             var sent = s.Handle(CastAt(20, 0), 0).ToList();
             s.Handle(InstanceCombatPoe2Tests.Release, 0);
@@ -346,6 +351,76 @@ public class GroundEffectsPoe2Tests
             var s = Fight(BossMovePoe2.Circle("MeleeMudBurrowerBite", radiusCells: 4, delaySeconds: 0.5, cooldown: 100));
             Run(s, 0, 2);
             Assert.Empty(s.GroundEffectsNow);
+        }
+    }
+
+    [Fact]
+    public void A_ground_waits_while_the_client_is_paused()
+    {
+        var s = Player();
+        s.LayGround(new GroundSpecPoe2("CausticCloud", 0, (200, 200), 10, 2, Hostile: true, PerSecond: 8, Key: "test"), 0);
+        Run(s, 0.05, 1.0);
+        int life = s.PlayerLife;
+        s.Handle(Convert.FromHexString("01FF0001"), 1.0);
+        Run(s, 1.05, 10.95);
+        Assert.Equal(life, s.PlayerLife);
+        s.Handle(Convert.FromHexString("01FF0000"), 11.0);
+        Run(s, 11.05, 11.5);
+        Assert.Single(s.GroundEffectsNow);
+        Run(s, 11.55, 13.5);
+        Assert.Empty(s.GroundEffectsNow);
+        Assert.InRange(s.PlayerLife, 83, 86);                                  // the rest of its 2 s, no more
+    }
+
+    [Fact]
+    public void Two_grounds_that_overlap_in_time_burn_as_one_long_one()
+    {
+        List<int> Burn(params (double At, double Seconds)[] grounds)
+        {
+            var s = Player();
+            var lives = new List<int>();
+            int laid = 0;
+            for (int i = 0; i <= 120; i++)
+            {
+                double t = i * 0.05;
+                for (; laid < grounds.Length && t >= grounds[laid].At - 1e-9; laid++)
+                    s.LayGround(new GroundSpecPoe2("CausticCloud", 0, (200, 200), 10, grounds[laid].Seconds, Hostile: true, PerSecond: 8, Key: "g" + laid), t);
+                s.Tick(t);
+                lives.Add(s.PlayerLife);
+                if (t is > 0.2 and < 2.9) Assert.Equal(["caustic_cloud"], s.GroundBuffsOnPlayer);
+            }
+            Assert.Empty(s.GroundEffectsNow);
+            Assert.Empty(s.GroundBuffsOnPlayer);
+            return lives;
+        }
+        var one = Burn((0, 3));
+        Assert.InRange(one[^1], 75, 79);
+        var two = Burn((0, 2), (1, 2));
+        Assert.All(one.Zip(two), l => Assert.InRange(l.First - l.Second, -1, 1));
+    }
+
+    [Fact]
+    public void A_ground_walked_through_counts_in_quarter_seconds_whatever_the_ticks()
+    {
+        // 20 cells at 37 cells a second: 0.54 s in it, from 0.54 to 1.08 s; 40 a second is 21.6 damage, 10 a quarter second.
+        foreach (double step in new[] { 0.01, 0.033, 0.05, 0.1, 0.25 })
+        {
+            var s = Player();
+            s.LayGround(new GroundSpecPoe2("CausticCloud", 0, (230, 200), 10, 9, Hostile: true, PerSecond: 40, Key: "g"), 0);
+            s.Handle(Convert.FromHexString("00630080B400000000"), 0);
+            double on = -1, off = -1;
+            for (int i = 1; i * step < 4; i++)
+            {
+                double t = i * step;
+                s.Tick(t);
+                bool burns = s.GroundBuffsOnPlayer.Count > 0;
+                if (burns && on < 0) on = t;
+                if (!burns && on >= 0 && off < 0) off = t;
+            }
+            Assert.InRange(on, 0.5, 0.54 + 0.25 + step);
+            Assert.InRange(off, 1.08, 1.08 + 0.25 + step);
+            Assert.InRange(100 - s.PlayerLife, 20, 30);
+            Assert.Equal(0, (100 - s.PlayerLife) % 10);
         }
     }
 }

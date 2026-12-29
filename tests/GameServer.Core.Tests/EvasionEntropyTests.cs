@@ -4,7 +4,7 @@ namespace GameServer.Core.Tests;
 
 public class EvasionEntropyTests
 {
-    sealed class Draws(params int[] values) : Random
+    sealed class Draws(params int[] values) : SteadyRandom
     {
         public int Calls;
         public override int Next(int maxValue)
@@ -68,5 +68,20 @@ public class EvasionEntropyTests
         Assert.False(first.Hits(50, 1, random));
         Assert.True(second.Hits(50, 1, random));
         Assert.Equal(2, random.Calls);
+    }
+
+    [Fact]
+    public void A_certain_hit_between_two_unlikely_ones_changes_nothing_for_them()
+    {
+        for (int start = 0; start < 100; start++)
+        {
+            var (with, without) = (new Draws(start), new Draws(start));
+            var (a, b) = (new EvasionEntropy(), new EvasionEntropy());
+            bool[] hits = [a.Hits(40, 0, with), a.Hits(100, 1, with), a.Hits(40, 2, with)];
+            bool[] plain = [b.Hits(40, 0, without), b.Hits(40, 2, without)];
+            Assert.Equal([plain[0], true, plain[1]], hits);
+            Assert.Equal(b.Value, a.Value);
+            Assert.Equal((1, 1), (with.Calls, without.Calls));
+        }
     }
 }

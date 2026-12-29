@@ -1,3 +1,4 @@
+using GameServer.Core.Protocol;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Core.World;
 
@@ -11,7 +12,11 @@ public class BarksPoe2Tests
     static readonly Poe2Areas.Area Grelwood = Poe2Areas.ById("G1_4")!;
     static readonly string[] NpcComponents = ["Positioned", "Animated", "BaseEvents", "InteractionAction", "NPC", "MinimapIcon", "Transitionable"];
 
-    static ServerObjectPoe2 HoodedOne(int x, int y) => new(Poe2Barks.HoodedOneInTree.TypePath, x, y, NpcComponents) { NpcRow = 300 };
+    // His NPCs row and his lines (HoodedOneHelpWild1-3): 1.0's tables have them elsewhere, and Balbala's lines at 7704-7706.
+    static int Row => Poe2Build.Is100 ? 299 : 300;
+    static int[] Lines => Poe2Build.Is100 ? [7624, 7625, 7626] : [7704, 7705, 7706];
+
+    static ServerObjectPoe2 HoodedOne(int x, int y) => new(Poe2Barks.HoodedOneInTree.TypePath, x, y, NpcComponents) { NpcRow = Row };
 
     static InstanceSessionPoe2 Session(IEnumerable<string>? flags, bool barks, params ServerObjectPoe2[] objects) =>
         new(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 100, Mana: 30), walkSpeed: 10, serverObjects: objects,
@@ -51,8 +56,8 @@ public class BarksPoe2Tests
 
         var bark = Assert.Single(sent, IsBark);
         Assert.Equal(session.ServerObjectId(0), System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bark.AsSpan(2)));
-        Assert.Equal(300, bark[13] << 8 | bark[14]);
-        Assert.Contains(bark[15] << 8 | bark[16], new[] { 7704, 7705, 7706 });
+        Assert.Equal(Row, bark[13] << 8 | bark[14]);
+        Assert.Contains(bark[15] << 8 | bark[16], Lines);
         Assert.DoesNotContain(session.Tick(2), IsBark);  // still inside: no repeat
     }
 
@@ -74,5 +79,33 @@ public class BarksPoe2Tests
         Assert.Same(Poe2Barks.HoodedOneInTree, Poe2Barks.Of("metadata/npc/four_act1/hoodedmentoroldforestintree"));
         Assert.Null(Poe2Barks.Of("Metadata/NPC/Four_Act1/HoodedMentor"));
         Assert.Null(Poe2Barks.Of("Metadata/NPC/Four_Act1/ExecutionerFemaleNPC"));   // Leitis' shout is her .ot's own
+    }
+
+    [Fact]
+    public void A_hooded_one_released_before_the_player_is_near_never_calls()
+    {
+        // Entry at 45 cells, out again, in again: one call each time he is still bound, none once the release flag is there.
+        string release = Poe2Barks.HoodedOneInTree.DisableFlag!;
+        byte[] west = Convert.FromHexString("006300BF4C00000000");
+        List<double> Calls(double freed)
+        {
+            var calls = new List<double>();
+            var session = Session([], barks: true, HoodedOne(255, 200));
+            session.Handle(AreaGenerated, 0);
+            for (int i = 0; i < 100; i++)
+            {
+                double now = i / 10.0;
+                if (now >= freed && !session.QuestFlags.Contains(release)) _ = session.SetQuestFlags([release]).ToList();
+                if (i % 40 == 0) session.Handle(WalkEast, now);
+                if (i % 40 == 20) session.Handle(west, now);
+                calls.AddRange(session.Tick(now).Where(IsBark).Select(_ => now));
+            }
+            return calls;
+        }
+        var bound = Calls(99);
+        Assert.Equal(3, bound.Count);                          // each entry calls once
+        Assert.Empty(Calls(0));
+        Assert.Equal(bound[..1], Calls(bound[0] + 0.5));       // freed while inside: neither then nor at the next entry
+        Assert.Equal(bound[..1], Calls(bound[1] - 0.1));
     }
 }

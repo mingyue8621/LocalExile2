@@ -52,7 +52,7 @@ public class BossFidelityPoe2Tests
 
     static readonly BossScriptPoe2 TwoPhases = new()
     {
-        Phases = [new BossPhasePoe2("one"), new BossPhasePoe2("two", 0.5)],
+        Phases = [new BossPhasePoe2("one"), new BossPhasePoe2("two", 0.5) { EnterBasicAction = "ChangeToStance2" }],
     };
 
     static byte[] Basic(uint id) => InstanceSkillsPoe2.ActionStarted(BossId, 205, 200, 205, 200, id, InstanceSessionPoe2.MonsterActionFlags);
@@ -104,30 +104,30 @@ public class BossFidelityPoe2Tests
         Damage(off, 600, 0.4);
         Assert.DoesNotContain(Run(off, 0.45, 0.8), m => m.SequenceEqual(Basic(0x200016c4)));
 
-        // A third phase would be ChangeToStance3, which Beira does not declare: nothing.
-        var phase = new BossPhasePoe2("three", 0.2);
-        Assert.Null(BossBasicActionsPoe2.ForPhase(Beira, phase, 2));
-        Assert.Equal("ChangeToStance2", BossBasicActionsPoe2.ForPhase(Beira, new BossPhasePoe2("two", 0.5), 1));
-        Assert.Null(BossBasicActionsPoe2.ForPhase(Beira, new BossPhasePoe2("one"), 0));
-        Assert.Null(BossBasicActionsPoe2.ForPhase(Beira, new BossPhasePoe2("two", 0.5) { EnterBasicAction = "Emerge" }, 1));
+        var phase = new BossPhasePoe2("three", 0.2) { EnterBasicAction = "ChangeToStance3" };   // Beira does not declare it: nothing
+        Assert.Null(BossBasicActionsPoe2.ForPhase(Beira, phase));
+        // A stance change only where the phase names one: the number of a stance is not a phase's.
+        Assert.Equal("ChangeToStance2", BossBasicActionsPoe2.ForPhase(Beira, new BossPhasePoe2("two", 0.5) { EnterBasicAction = "ChangeToStance2" }));
+        Assert.Null(BossBasicActionsPoe2.ForPhase(Beira, new BossPhasePoe2("two", 0.5)));
+        Assert.Null(BossBasicActionsPoe2.ForPhase(Beira, new BossPhasePoe2("two", 0.5) { EnterBasicAction = "Emerge" }));
     }
 
     [Fact]
     public void The_Act_1_phases_name_their_stance_change()
     {
         // Beira is created in stance2 (her pre-emerge Idle, Carrion_Crone.act): her phase 2 is no stance change.
-        Assert.Null(Act1BossScripts.BeiraScript.Phases[1].EnterBasicAction);
-        Assert.Null(BossBasicActionsPoe2.ForPhase(Act1BossScripts.Beira, Act1BossScripts.BeiraScript.Phases[1], 1, "stance2"));
+        Assert.Null(Act1BossScripts.BeiraByGuides.Phases[1].EnterBasicAction);
+        Assert.Null(BossBasicActionsPoe2.ForPhase(Act1BossScripts.Beira, Act1BossScripts.BeiraByGuides.Phases[1], "stance2"));
         Assert.Equal("ChangeToStance1", BossBasicActionsPoe2.ForIntro(Act1BossScripts.Beira, "stance2"));
         Assert.Null(BossBasicActionsPoe2.ForIntro(Act1BossScripts.Beira, null));
         Assert.Equal("ChangeToStance2", BossBasicActionsPoe2.ToStance(Act1BossScripts.Beira, "stance2"));
-        Assert.Equal("ChangeToStance2", Act1BossScripts.MillerScript.Phases[1].EnterBasicAction);
-        // The Executioner's stance2 is his pre-emerge stance (GuillotineExecutioner.act): "impatient" plays his
-        // EASExecutionerChangeTo2h and no stance change. The Crowbell's bell is stance3 (CrowBell.act "with bell").
+        Assert.Equal("ChangeToStance2", Act1BossScripts.MillerByGuides.Phases[1].EnterBasicAction);
+        // The Executioner's stance2 is his pre-emerge stance (GuillotineExecutioner.act): "impatient" is no stance change,
+        // nor his EASExecutionerChangeTo2h, whose clip lets the axe hang beside him. The Crowbell's bell is stance3 (CrowBell.act "with bell").
         Assert.Equal(BossPhasePoe2.NoBasicAction, Act1BossScripts.ExecutionerScript.Phases[1].EnterBasicAction);
-        Assert.Null(BossBasicActionsPoe2.ForPhase(Act1BossScripts.Executioner, Act1BossScripts.ExecutionerScript.Phases[1], 1));
-        Assert.Equal("EASExecutionerChangeTo2h", Act1BossScripts.ExecutionerScript.Phases[1].EnterEffect);
-        Assert.Equal("ChangeToStance3", Act1BossScripts.CrowbellScript.Phases[1].EnterBasicAction);
+        Assert.Null(BossBasicActionsPoe2.ForPhase(Act1BossScripts.Executioner, Act1BossScripts.ExecutionerScript.Phases[1]));
+        Assert.Null(Act1BossScripts.ExecutionerScript.Phases[1].EnterEffect);
+        Assert.Equal(["ChangeToStance2", "ChangeToStance3"], Act1BossScripts.CrowbellScript.Phases.Skip(1).Select(p => p.EnterBasicAction!));   // the rage, the bell
         foreach (var (keys, script) in Act1BossScripts.All)
             foreach (var p in script.Phases.Where(p => !string.IsNullOrEmpty(p.EnterBasicAction)))
                 Assert.True(BossBasicActionsPoe2.Declares(keys[0], p.EnterBasicAction!), $"{keys[0]} {p.EnterBasicAction}");
@@ -142,7 +142,7 @@ public class BossFidelityPoe2Tests
         Assert.Null(Poe2Bosses.ParseScale("0"));
         Assert.Null(Poe2Bosses.ParseScale("much"));
         Assert.Null(Poe2Bosses.ParseScale(null));
-        // A hit built at the monsters' 50 % is doubled for 1:1, kept at 0.5.
+        // A hit built at 50 % for the monsters is doubled for 1:1, kept at 0.5.
         Assert.Equal(2.0, Poe2Bosses.Rescale(1.0, 50));
         Assert.Equal(1.0, Poe2Bosses.Rescale(0.5, 50));
         if (Poe2Bosses.DamageScaleOverride is null)
@@ -176,11 +176,12 @@ public class BossFidelityPoe2Tests
     public void The_audit_fixes_hold()
     {
         // Act 1 (GrantedEffectsPerLevel / GESSPL BaseMultiplier of the hit the move fires).
-        Assert.Equal(3, MoveOf(Act1BossScripts.RustKing, "RustKingBossSummonSkeletonsGT").CooldownSeconds);
+        Assert.Equal(3, MoveOf(Act1BossScripts.RustKing, "RustKingBossSummonSkeletonsGT", RustKingRecordedPoe2.Enabled ? 1 : 0).CooldownSeconds);
         Assert.Equal(1.5, MoveOf(Act1BossScripts.Crowbell, "DTTCrowbellLeapSlam").DamageMore);
         // The enraged leap is stance2's (CrowBell.act "enrage, no bell"); the bell phase is stance3: not among its moves.
-        Assert.DoesNotContain(Act1BossScripts.CrowbellScript.Phases[1].Moves, m => m.Effect == "DTTCrowbellLeapSlamEnraged");
-        Assert.Equal(1.4, MoveOf(Act1BossScripts.Crowbell, "CrowbellBellCharge", 1).DamageMore);
+        Assert.DoesNotContain(Act1BossScripts.CrowbellScript.Phases[2].Moves, m => m.Effect == "DTTCrowbellLeapSlamEnraged");
+        Assert.Equal(2.35, MoveOf(Act1BossScripts.Crowbell, "DTTCrowbellLeapSlamEnraged", 1).DamageMore);
+        Assert.Equal(1.4, MoveOf(Act1BossScripts.Crowbell, "CrowbellBellCharge", 2).DamageMore);
         Assert.Equal(3.0, MoveOf(Act1BossScripts.Devourer, "MudBurrowerEpicBurrowNoRetarget").DamageMore);
         Assert.Equal(1.25, MoveOf(Act1BossScripts.Brambleghast, "GTAzmeriCarnivorousPlantVineCascade").DamageMore);
         Assert.Equal(0.75, MoveOf(Act1BossScripts.KingInTheMists, "GTVoodooKingVineCascade").DamageMore);
@@ -197,9 +198,87 @@ public class BossFidelityPoe2Tests
     public void Monster_base_damage_ignores_attack_time_as_Path_of_Building_says()
     {
         // PoB-PoE2 Spectres.lua: 617 of 619 monsters have baseDamageIgnoresAttackSpeed = true (none false), so their hit is
-        // the level's damage × DamageMultiplier, not × the attack time (Poe2Monsters.AttackOf leaves it out).
+        // the level's damage × DamageMultiplier, not × the attack time (Poe2Monsters.AttackOf leaves it out). The flag is
+        // the client's monster_base_disable_attack_time_scaling: its base damage calculator (0x1423c4810) multiplies by
+        // the attack time only without it (Agents/docs/poe2-offence-calc.md, "Monsters").
+
         var slow = BeiraVariety with { AttackSpeed = 3000 };
         var fast = BeiraVariety with { AttackSpeed = 500 };
         Assert.Equal(Poe2Monsters.AttackOf(slow, Level2)!.MaximumDamage, Poe2Monsters.AttackOf(fast, Level2)!.MaximumDamage);
+    }
+
+    [Theory]
+    [InlineData(new[] { 800 }, new[] { 750 }, "two")]
+    [InlineData(new[] { 260, 290, 300 }, new[] { 750, 500, 250 }, "two three four")]
+    [InlineData(new[] { 800, 800, 800 }, new[] { 750, 500, 250 }, "two three four")]
+    public void A_blow_through_several_thresholds_stops_at_the_first(int[] hits, int[] left, string entered)
+    {
+        var order = new List<string>();
+        BossPhasePoe2 Phase(string name, double below) => new(name, below) { OnEnter = (_, _) => { order.Add(name); return []; } };
+        var s = InWorld(new BossScriptPoe2 { Phases = [new("one"), Phase("two", 0.75), Phase("three", 0.5), Phase("four", 0.25)] }, true);
+        Run(s, 0, 0.3);
+        double t = 0.4;
+        for (int i = 0; i < hits.Length; i++, t += 5)
+        {
+            Damage(s, hits[i], t);
+            Assert.Equal(left[i], s.MonsterLife(0));
+            Run(s, t + 0.05, t + 4.95);
+            Assert.Equal(i + 1, s.BossPhase(0));
+        }
+        Run(s, t, t + 5);
+        Assert.Equal(entered, string.Join(' ', order));                 // each once, in order, none by itself later
+    }
+
+    [Theory]
+    [InlineData(0.5)]
+    [InlineData(1.4)]
+    public void A_move_under_way_at_a_phase_change_still_lands_and_is_not_picked_again(double at)
+    {
+        BossMovePoe2 Move(string name, double delay) => new(name) { Effect = "MeleeAtAnimationSpeedUnique", Shape = BossShape.Circle, RadiusCells = 12, DelaySeconds = delay, ActionSeconds = 2 };
+        var s = InWorld(new BossScriptPoe2 { Phases = [new("one") { Moves = [Move("Locked", 1)] }, new("two", 0.5) { Moves = [Move("Later", 0.2)] }] }, false);
+        var hurt = new List<double>();
+        var actions = new List<double>();
+        double changed = 0;
+        for (int k = 0; k < 130; k++)
+        {
+            double t = k * 0.05;
+            if (Math.Abs(t - at) < 0.01) Damage(s, 600, t);
+            int life = s.PlayerLife;
+            actions.AddRange(s.Tick(t).Where(m => m[0] == 1 && m[1] == 0xc8).Select(_ => t));
+            if (s.PlayerLife != life) hurt.Add(t);
+            if (changed == 0 && s.BossPhase(0) == 1) changed = t;
+        }
+        Assert.Equal(1, hurt[0] - actions[0], 1);                       // the first contact as if nothing had happened
+        Assert.InRange(changed - actions[0], 2, 2.5);                   // the phase waits for its end
+        Assert.True(hurt.Count > 2);
+        Assert.All(actions.Skip(1).Zip(hurt.Skip(1)), p => Assert.Equal(0.2, p.Second - p.First, 1));
+    }
+
+    [Fact]
+    public void Two_actors_of_one_script_wait_for_their_own_cooldowns()
+    {
+        List<((int X, int Y) From, double At)> Used(params int[] cells)
+        {
+            var used = new List<((int, int), double)>();
+            var move = new BossMovePoe2("Big") { Effect = "MeleeAtAnimationSpeedUnique", Shape = BossShape.Circle, RadiusCells = 12, DelaySeconds = 0.5, ActionSeconds = 1, CooldownSeconds = 60,
+                Use = (_, cast) => { used.Add((cast.From, cast.Start)); return []; } };
+            var attack = Poe2Monsters.AttackOf(BeiraVariety, Level2);
+            var s = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 50000, Skills: WarriorSkills), random: new Random(1),
+                monsters: [.. cells.Select(x => new Poe2Monster(Beira, 237, 2, new MonsterObjectPoe2(x, 200, 1000, BeiraVariety.Components, SharedStates: BeiraVariety.SharedStates,
+                    Skills: Poe2Bosses.SkillsFor(Table.Find(Beira)!, 2, attack)), BeiraVariety, Level2, attack))]) { BossTable = Table };
+            s.OverrideBoss(Beira, new BossScriptPoe2 { Phases = [new("one") { Moves = [move] }] });
+            s.Handle(AreaGenerated, -InstanceSessionPoe2.ArrivalSeconds);
+            Run(s, 0, 70);
+            return used;
+        }
+        var alone = Used(205);
+        Assert.Equal(2, alone.Count);
+        Assert.InRange(alone[1].At - alone[0].At, 60, 61);
+        var both = Used(205, 195);
+        Assert.Equal(alone, both.Where(u => u.From.X == 205));
+        var other = both.Where(u => u.From.X == 195).ToList();
+        Assert.Equal(2, other.Count);
+        Assert.True(other[0].At < alone[0].At + 1);                     // the first one's use holds nothing back
+        Assert.InRange(other[1].At - other[0].At, 60, 61);
     }
 }

@@ -90,7 +90,7 @@ public class FinnSummonPoe2Tests
         Assert.Empty(canopy.Talks[1].OwnStates);           // "The King in the Mists": he stays
         Assert.False(canopy.Talks[1].TalksBeforeFinishing);
 
-        foreach (var t in Types.Value.Values) Assert.True(ServerObjectPoe2.CanSerialize(t.Id, t.Components), t.Id);
+        foreach (var t in Types.Value.Values) Assert.True(ServerObjectPoe2.CanSerialize(t.Components), t.Id);
     }
 
     [Fact]
@@ -145,8 +145,8 @@ public class FinnSummonPoe2Tests
         Assert.DoesNotContain(Created(session, 1), emerged);
         Assert.Empty(Use(session, 0x1001, 12));                            // used: no second Finn
 
-        Assert.Contains(InstanceNpcsPoe2.Talk(finn), Use(session, finn, 15));
-        var talk = session.Handle(Option(0), 20);                          // "Ominous Altars"
+        var talk = Use(session, finn, 15);                                 // "Ominous Altars", unheard: starts at the click
+        Assert.DoesNotContain(InstanceNpcsPoe2.Talk(finn), talk);
         Assert.Contains(InstanceNpcsPoe2.Talk(finn, 0), talk);             // his lines (NPCTextAudio 7638) play
         Assert.DoesNotContain(InstanceNpcsPoe2.Talk(0), talk);
         Assert.Equal(0, session.ServerObjects[1].State("depart"));
@@ -215,7 +215,8 @@ public class FinnSummonPoe2Tests
         afterBoss.Handle(AreaGenerated, 0);
         var atBoss = Use(afterBoss, 0x1002, 0);
         Assert.Contains(Created(afterBoss, 3), atBoss);
-        Use(afterBoss, 0x1004, 5);
+        afterBoss.Tick(3 + Poe2QuestObjects.FinnEmergeMs / 1000.0);        // out of the portal: he can be clicked
+        Use(afterBoss, 0x1004, 6);
         var king = afterBoss.Handle(Option(1), 10);                        // "The King in the Mists": a talk, he stays
         Assert.Contains(InstanceNpcsPoe2.Talk(0x1004, 1), king);
         afterBoss.Handle(Continue, 20);

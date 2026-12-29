@@ -77,10 +77,12 @@ public class ExperiencePoe2Tests
 
         // Level 2 Warrior: 16 + 12 × 2 + 2 × 15 strength life, 30 + 4 × 2 + 2 × 7 intelligence mana.
         Assert.Equal([InstanceProgressionPoe2.PlayerExperience(Player, 37),
-            .. InstanceCombatPoe2.PlayerStatsUpdate(Player, Poe2CharacterStats.For(Poe2Classes.Of(CharacterClass.Warrior), 2).Stats),
+            .. InstanceCombatPoe2.PlayerStatsUpdate(Player, [.. Poe2CharacterStats.For(Poe2Classes.Of(CharacterClass.Warrior), 2).Stats, .. QuiverPoe2Tests.EmptyHands]),
             InstanceCombatPoe2.LifeUpdate(Player, 70), InstanceCombatPoe2.LifeUpdate(Player, 52, InstanceCombatPoe2.ManaPool)],
-            kill.TakeLast(7).Take(6));
-        Assert.Equal("003A", Convert.ToHexString(kill[^1], 0, 2));   // the passive tree with the new level (wave 28)
+            kill.TakeLast(9).Take(6));
+        Assert.Equal("003A", Convert.ToHexString(kill[^3], 0, 2));   // the passive tree with the new level (wave 28)
+        // The attacks' records again, with the new level's accuracy, and their entries of the skill bar.
+        Assert.Equal(["02F9", "0066"], kill.TakeLast(2).Select(m => Convert.ToHexString(m, 0, 2)));
         Assert.Equal(2, session.Level);
         Assert.Equal(70, session.PlayerLife);
         Assert.Equal([2], levels);
@@ -97,5 +99,58 @@ public class ExperiencePoe2Tests
 
         Assert.Equal(100u, session.Experience);
         Assert.Contains(InstanceProgressionPoe2.PlayerExperience(Player, 100), kill);
+    }
+
+    static (InstanceSessionPoe2 Session, List<(uint Experience, uint Gold)> Progress) Field(uint experience, params (int Life, int Worth)[] monsters)
+    {
+        var progress = new List<(uint, uint)>();
+        var variety = new Poe2Monsters.Variety("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", 1736, [.. MonsterObjectPoe2.BaseComponents], ExperienceMultiplier: 100);
+        var list = monsters.Select((m, i) => new Poe2Monster(variety.Id, 1736, 2, new MonsterObjectPoe2(210 + i, 200, (uint)m.Life, MonsterObjectPoe2.BaseComponents),
+            variety, new Poe2Monsters.LevelStats(2, m.Life, 0, m.Worth, 0, 0, 0))).ToList();
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 46, ClassRow: 6, Experience: experience, Skills: WarriorSkills),
+            monsters: list, random: new Random(1), levelStarts: LevelStarts, gold: 12, onProgress: (e, g) => progress.Add((e, g)));
+        session.Handle(AreaGenerated, 0);
+        return (session, progress);
+    }
+
+    [Fact]
+    public void One_kill_over_two_levels_ends_where_small_kills_end()
+    {
+        (int Level, uint Experience, int Life, int Mana, uint Saved) Kill(params int[] worth)
+        {
+            var (s, progress) = Field(5, [.. worth.Select(w => (10, w))]);
+            for (int i = 0; i < worth.Length; i++) _ = s.DamageMonsterQuietly(i, 10, 0.5).Count();
+            s.Tick(0.6);
+            Assert.Equal(worth.Length, progress.Count);
+            var (again, _) = Field(progress[^1].Experience, (10, 1));
+            Assert.Equal((s.Level, s.Experience), (again.Level, again.Experience));
+            return (s.Level, s.Experience, s.PlayerLife, s.PlayerMana, progress[^1].Experience);
+        }
+        var big = Kill(120);
+        Assert.Equal((3, 100u, 100u), (big.Level, big.Experience, big.Saved));
+        Assert.Equal(big, Kill(30, 40, 50));
+        Assert.Equal(82, big.Life);                                        // 58 + 2 x 12: the pools of level 3, filled
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_blow_on_its_way_when_a_cull_kills_wins_nothing_more(bool inOneTick)
+    {
+        var (s, progress) = Field(5, (1000, 20));
+        s.BonusPlayerStats["culling_strike"] = 1;
+        _ = s.DamageMonsterQuietly(0, 950, 0).Count();
+        s.Schedule(0.9, t => s.DamageMonsterQuietly(0, 500, t));          // after the punch's contact
+        s.Handle(PunchZombie, 0);
+        s.Handle(InstanceCombatPoe2Tests.Release, 0);
+        var sent = new List<byte[]>();
+        if (inOneTick) sent.AddRange(s.Tick(2));
+        else for (double t = 0.02; t < 2; t += 0.02) sent.AddRange(s.Tick(t));
+        Assert.Equal(0, s.MonsterLife(0));
+        Assert.Single(sent, m => m.SequenceEqual(InstanceCombatPoe2.LifeUpdate(s.MonsterId(0), 0)));
+        Assert.Equal(25u, s.Experience);
+        Assert.Single(progress);
+        s.Tick(5);
+        Assert.Single(progress);
     }
 }

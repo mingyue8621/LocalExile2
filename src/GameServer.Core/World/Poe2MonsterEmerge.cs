@@ -26,12 +26,13 @@ public sealed class Poe2MonsterEmerge
     /// out of reach until it rises. Otherwise it waits visible, frozen in the clip's first frame ("lurking") and rises
     /// when hit.</param>
     /// <param name="Via">"transitionable" (rises with the Transitionable stepped to 2), "state" (rises with
-    /// <paramref name="State"/> set to 1) or "aggro" (no emerge; the Transitionable steps to 2 on aggro).</param>
+    /// <paramref name="State"/> set to 1), "pose" (visible in the pose of its Stance column, which the action ends; the
+    /// Transitionable steps only with <paramref name="OnTransition"/>) or "aggro" (no emerge; the Transitionable steps to 2 on aggro).</param>
     /// <param name="EmergeMs">The emerge clip's last event (ms): a lower bound of its length, or null.</param>
     public sealed record Entry(string? Action = null, int Hash16 = 0, ushort SkillId = 0, bool Hidden = false,
         string Via = ViaTransitionable, string? State = null, bool OnTransition = false, string? Clip = null, int? EmergeMs = null)
     {
-        public bool Emerges => Via is ViaTransitionable or ViaState && Action is not null && SkillId != 0;
+        public bool Emerges => Via is ViaTransitionable or ViaState or ViaPose && Action is not null && SkillId != 0;
 
         /// <summary>The id the 0x1c8 names: the action's HASH16 with bit 29 (<see
         /// cref="Protocol.Instance.ActorSkillsPoe2.BasicActionId"/>, Emerge → 0x20004101). The table's
@@ -44,14 +45,15 @@ public sealed class Poe2MonsterEmerge
         public double RiseSeconds => Math.Max(MinimumRiseSeconds, (EmergeMs ?? 0) / 1000.0 + ClipTail);
     }
 
-    public const string ViaTransitionable = "transitionable", ViaState = "state", ViaAggro = "aggro";
+    public const string ViaTransitionable = "transitionable", ViaState = "state", ViaAggro = "aggro", ViaPose = "pose";
 
     public const double MinimumRiseSeconds = 1.0, ClipTail = 0.3;
 
-    /// <summary>How near the player must come before a waiting monster rises (cells): ours, as PoE1's server (the
-    /// official one decides in its .ais AI files, not in the client). Env Game_POE2_EMERGE_CELLS overrides it.</summary>
+    /// <summary>How near the player must come before a waiting monster rises (cells). Recorded on the
+    /// official server (2026-12-27, 1.0.1): the Mud Burrow's grubs of both kinds rose as she came within 40 (the first of each place at 36 to 39, the
+    /// nearest she had been before up to 39.4); for other kinds inferred. Before, 24, a guess. Env Game_POE2_EMERGE_CELLS overrides it.</summary>
     public static int RiseCells { get; set; } =
-        int.TryParse(Environment.GetEnvironmentVariable("Game_POE2_EMERGE_CELLS"), out int cells) && cells > 0 ? cells : 24;
+        int.TryParse(Environment.GetEnvironmentVariable("Game_POE2_EMERGE_CELLS"), out int cells) && cells > 0 ? cells : 40;
 
     /// <summary>Emerge and aggro transitions are on unless Game_POE2_EMERGE=0.</summary>
     public static bool Enabled => Environment.GetEnvironmentVariable("Game_POE2_EMERGE") != "0";

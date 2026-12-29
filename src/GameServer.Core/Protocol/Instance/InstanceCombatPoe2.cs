@@ -29,18 +29,7 @@ public sealed record AttackPoe2(int MinimumDamage, int MaximumDamage, int Attack
             !stats.TryGetValue(Poe2StartingSkills.MainHandBaseWeaponAttackDurationMs, out int ms)) return null;
         int range = stats.GetValueOrDefault(Poe2StartingSkills.MainHandMaximumAttackDistance, Poe2StartingSkills.UnarmedAttackDistance);
         bool ranged = stats.GetValueOrDefault(Poe2StartingSkills.MainHandWeaponType) is World.Poe2Items.BowWieldable or World.Poe2Items.CrossbowWieldable;
-        var hit = new AttackPoe2(min, Math.Max(min, max), ms, ranged ? RangedAttackRange : range, ranged, ranged);
-        var mix = DamagePoe2.From(t => (stats.GetValueOrDefault(InstanceGemsPoe2.DamageKeys[t].Min)
-            + stats.GetValueOrDefault(InstanceGemsPoe2.DamageKeys[t].Max)) / 2.0);
-        return mix.Total > mix.Physical ? hit with { DamageMix = mix } : hit;
-    }
-
-    // Snapshot the hand at use time so weapon swaps cannot change an in-flight hit.
-    internal DamagePoe2? DamageMix { get; init; }
-    internal DamagePoe2 Split(double damage)
-    {
-        if (DamageMix is not { Total: > 0 } mix) return DamagePoe2.Of(World.DamageType.Physical, damage);
-        return DamagePoe2.From(t => damage * mix[t] / mix.Total);
+        return new(min, Math.Max(min, max), ms, ranged ? RangedAttackRange : range, ranged, ranged);
     }
 }
 
@@ -51,7 +40,7 @@ public static class InstanceCombatPoe2
 
     /// <summary>The Life component's pools in <see cref="LifeUpdate"/> (handler 0x141d8ea60): 0 life (+0x1a8), 1 +0x200,
     /// 2 energy shield (+0x240), 3 +0x298, 4 mana (+0x2e0), 5 +0x330.</summary>
-    public const byte LifePool = 0, EnergyShieldPool = 2, ManaPool = 1;   // build 26744644: 1 is mana (4 is ward; handler 0x141d9c120)
+    public const byte LifePool = 0, EnergyShieldPool = 2, ManaPool = 1, WardPool = 4, DivinityPool = 5;   // build 26744644: 1 is mana (4 is ward; handler 0x141d9c120)
 
     // The flags byte's field bits (reader 0x141f6cb20); the low 3 bits are the pool.
     const byte HasCurrent = 0x80, HasU24 = 0x40, HasU28 = 0x20, HasU2e = 0x10;
@@ -77,10 +66,25 @@ public static class InstanceCombatPoe2
         return w.U32(BitConverter.SingleToUInt32Bits(fraction)).U32(0).U16(0).ToArray();
     }
 
+    /// <summary>Whether a message sets an object's life to 0 (<see cref="LifeUpdate(uint, int, byte, byte)"/>).</summary>
+    internal static bool IsDeath(byte[] message, out uint objectId)
+    {
+        bool death = message.Length > 15 && (message[0] << 8 | message[1]) == LifeUpdateId && (message[13] & 7) == LifePool && (message[13] & HasCurrent) != 0 && message[15] == 0;
+        objectId = death ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(message.AsSpan(2)) : 0;
+        return death;
+    }
+
     public const ushort StatsUpdateId = 0x1d3;
 
     /// <summary>Stats keys (Stats.datc64 row + 1): hide_mini_life_bar.</summary>
     public static uint HideMiniLifeBar => Poe2Build.Is100 ? Poe2Build.Stat(0x2674u) : 0x2733u;
+
+    /// <summary>is_hidden_monster (1.0): the client's choice of what the mouse is over (0x1401ef0d0) leaves such a monster out, its life
+    /// bar (0x1402a6895) and buffs' looks (0x14189da00) are not shown; it is still drawn.</summary>
+    public const uint IsHiddenMonster = 0x365;
+
+    /// <summary>monster_inside_monolith (1.0); the client reads it once (0x141b5f359), what for is not known.</summary>
+    public static uint MonsterInsideMonolith => Poe2Build.Stat(0x126e);
 
     /// <summary>
     /// S→C 0x1d3 (world group, read 0x141f6de60; the world handler routes 0x1d3–0x1d7 to the Stats component's
@@ -102,14 +106,37 @@ public static class InstanceCombatPoe2
     /// <summary>The player's weapon-set stat lists (the u8 of 0x1d3): set I and II (PlayerObjectPoe2's Stats tail).</summary>
     public static readonly byte[] WeaponSetLists = [0x40, 0x41];
 
+    /// <summary>The list of any set, the third's (0x42) too. A list the client does not have yet it makes when it is told of it
+    /// (0x14256c730).</summary>
+    public static byte WeaponSetList(int set) => (byte)(0x40 | set);
+
+    /// <summary>The stats of a monster or a minion: with weapon sets (the Squire) to every list, as the player's.</summary>
+    public static IEnumerable<byte[]> StatsUpdate(uint objectId, bool weaponSets, IReadOnlyList<(uint Key, int Value)> stats) =>
+        weaponSets ? PlayerStatsUpdate(objectId, stats) : [StatsUpdate(objectId, stats)];
+
+    public const ushort SpiritReservationId = 0x1d0;
+
+    /// <summary>S→C 0x1d0 (1.0: wire 0x1e3, reader 0x14246f0c0; the Life component's case 0x1421f12a1): object header, u8 weapon set (its Spirit
+    /// pool: +0x3d0, 0x28 each), u32 Spirit reserved (the pool's +0x18), u16 reserved permyriad of the maximum (+0x1c). The
+    /// pool's maximum (+0x20) is the set's stat spirit. The HUD, the skill panel and the costs take what is reserved from
+    /// here (0x140280b10), not from the stat spirit_reserved. The creation blob has the same u32, u16 for each of the three
+    /// (0x1421edba0).</summary>
+    public static byte[] SpiritReservation(uint objectId, byte weaponSet, int reserved, ushort permyriad = 0) =>
+        new LoginWriter().U16(SpiritReservationId).U32(objectId).U32(0).U8(0).U16(0).U8(weaponSet).U32((uint)reserved).U16(permyriad).ToArray();
+
     /// <summary>The player's stats: the base list, then each weapon-set list with the same values. Some readers take the
     /// active set's list (the Life pools' maximums), others its own entries only: live 2026-11-29 with empty set lists the
     /// gems' attribute check failed ("9 Intelligence required (Current Intelligence: 26)"). Every player update goes to all
     /// three, so no list shadows another with an old value.</summary>
-    public static IEnumerable<byte[]> PlayerStatsUpdate(uint playerId, IReadOnlyList<(uint Key, int Value)> stats)
+    /// <param name="perSet">What differs between the weapon sets (<see cref="World.Poe2Equipment.WieldableStats"/>): each
+    /// goes to its own set's list, the <paramref name="active"/> set's to the base list too.</param>
+    public static IEnumerable<byte[]> PlayerStatsUpdate(uint playerId, IReadOnlyList<(uint Key, int Value)> stats,
+        IReadOnlyList<IReadOnlyList<(uint Key, int Value)>>? perSet = null, byte active = 0)
     {
-        yield return StatsUpdate(playerId, stats);
-        foreach (byte list in WeaponSetLists) yield return StatsUpdate(playerId, stats, list);
+        yield return StatsUpdate(playerId, With(active));
+        for (int set = 0; set < Math.Max(WeaponSetLists.Length, perSet?.Count ?? 0); set++) yield return StatsUpdate(playerId, With(set), WeaponSetList(set));
+
+        IReadOnlyList<(uint Key, int Value)> With(int set) => perSet is null || set >= perSet.Count ? stats : [.. stats, .. perSet[set]];
     }
 
     public const ushort DeathScreenId = 0x6d, ResurrectId = 0x6c;

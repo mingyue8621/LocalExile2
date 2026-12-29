@@ -69,19 +69,6 @@ public class PassiveRulesPoe2Tests
     static byte[] TreeOf(IReadOnlyList<byte[]> reply) => Assert.Single(reply, m => m[0] == 0 && m[1] == InstancePassivesPoe2.CharacterPassivesId);
 
     [Fact]
-    public void ReturningPlayerReceivesSavedTreeAndChoicesBeforeAreaEntry()
-    {
-        var player = new PlayerObjectPoe2(200, 200, 100, ClassRow: WarriorRow, Experience: 7);
-        var session = new InstanceSessionPoe2(player, levelStarts: [0, 1, 2, 3, 4, 5, 6, 7],
-            passives: [B, Poe2Passives.Encode(A, C)]);
-        var entry = session.Handle(AreaGenerated, 0).ToList();
-        var tree = TreeOf(entry);
-        Assert.Equal(InstancePassivesPoe2.CharacterPassives(8, WarriorRow, [A, B], [(A, C)]), tree);
-        int enter = entry.FindIndex(m => (m[0] << 8 | m[1]) == InstanceProtocolPoe2.EnterAreaId);
-        Assert.Equal(enter - 1, entry.IndexOf(tree));
-    }
-
-    [Fact]
     public void The_client_counts_weapon_set_nodes_once_for_both_sets_and_ascendancy_nodes_apart()
     {
         // Two main nodes, two on set I, one on set II: 2 + max(2, 1) passive points, 2 weapon set points.
@@ -138,6 +125,38 @@ public class PassiveRulesPoe2Tests
         Assert.Equal(99, session.WeaponSetPointsLeft);
     }
 
+    // The 1.0 client's own refusal (0x1422b46ab): IsKeystone, IsJewelSocket, IsMultipleChoice, IsMultipleChoiceOption.
+    [Theory]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, false, false, false)]
+    public void Keystones_jewel_sockets_and_multiple_choice_nodes_are_for_the_main_tree(bool keystone, bool jewel, bool multiple, bool option)
+    {
+        const ushort N = 400;
+        var nodes = new Poe2Passives(new Dictionary<ushort, Poe2Passives.Node>
+        {
+            [W] = new(W, "w", "Weapon Master", []), [N] = new(N, "n", "N", [], Keystone: keystone, JewelSocket: jewel),
+        });
+        var tree = new Poe2PassiveTree(new Dictionary<ushort, Poe2PassiveTree.Node>
+        {
+            [Root] = new(Root, [W, N]), [W] = new(W, [Root], WeaponPoints: 100), [N] = new(N, [Root], Option: option, MultipleChoice: multiple),
+        }, new Dictionary<ushort, IReadOnlyList<int>> { [Root] = [0, WarriorRow] }, [], new Dictionary<string, int>());
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: WarriorRow),
+            questPassivePoints: 5, passiveNodes: nodes);
+        session.SetUpPassiveRules(tree, rules: true);
+        session.Handle(AreaGenerated, 0);
+        session.Handle(Allocate(W), 0);
+        session.Handle(Allocate(N, set: 1), 0);
+        bool refused = keystone || jewel || multiple || option;
+        Assert.Equal(!refused, session.PassiveWeaponSets.ContainsKey(N));
+        Assert.Equal(refused ? 4 : 3, session.PassivePointsLeft);
+        session.Handle(Allocate(N), 0);
+        Assert.Equal(option ? 4 : 3, session.PassivePointsLeft);   // an option costs no point
+        Assert.Contains(N, session.Passives.Select(p => (ushort)p));
+    }
+
     [Fact]
     public void Without_weapon_set_points_a_weapon_set_node_is_refused()
     {
@@ -165,7 +184,7 @@ public class PassiveRulesPoe2Tests
         var back = session.Handle(new LoginWriter().U16(InstanceEquipmentPoe2.SwapWeaponSetId).U8(0).U8(0).ToArray(), 0);
         Assert.DoesNotContain(session.Sheet.Stats, s => s.Key == DamageKey);
         Assert.Contains(back, m => m.SequenceEqual(InstanceCombatPoe2.PlayerStatsUpdate(InstanceSessionPoe2.DefaultPlayerId,
-            [.. session.Sheet.Stats, (DamageKey, 0)]).First()));
+            [.. session.Sheet.Stats, (DamageKey, 0), .. QuiverPoe2Tests.EmptyHands]).First()));
     }
 
     // A on the main tree, B on set I and D on set II: each its own defences and charge stats. The keys are made up.
@@ -279,6 +298,41 @@ public class PassiveRulesPoe2Tests
         Assert.Equal(980u, session.Gold);
     }
 
+    // The client's 0x1422cb420: five times the level's price (GameConstants AscendancyRespecCost), nothing for an IsFree node.
+    [Fact]
+    public void A_refund_of_an_ascendancy_node_costs_five_times_as_much_and_a_free_one_nothing()
+    {
+        var session = InWorld(5, ascendancy: true, passives: [A, T, FreeNode, Poe2Passives.EncodeAscendancy(1)], gold: 60);
+        session.Handle(Refund(FreeNode), 0);
+        Assert.Equal((2, 60u), (session.Passives.Count(p => p is A or T or FreeNode), session.Gold));
+        session.Handle(Refund(T), 0);
+        Assert.Equal((1, 10u), (session.Passives.Count(p => p is A or T), session.Gold));
+        session.Handle(Refund(A), 0);
+        Assert.Equal((0, 0u), (session.Passives.Count(p => p is A or T), session.Gold));
+    }
+
+    [Theory]
+    [InlineData(49u, false)]
+    [InlineData(50u, true)]
+    public void An_ascendancy_nodes_refund_needs_its_whole_price(uint gold, bool taken)
+    {
+        var session = InWorld(5, ascendancy: true, passives: [T, Poe2Passives.EncodeAscendancy(1)], gold: gold);
+        session.Handle(Refund(T), 0);
+        Assert.Equal((!taken, taken ? 0u : gold), (session.Passives.Contains(T), session.Gold));
+    }
+
+    // "Refund Cost to Change Ascendancy" (0x140ea5070): what the refunds of its nodes cost together.
+    [Theory]
+    [InlineData(49u, false)]
+    [InlineData(60u, true)]
+    public void Another_ascendancy_costs_the_refunds_of_the_old_ones_nodes(uint gold, bool changed)
+    {
+        var session = InWorld(5, ascendancy: true, passives: [A, T, FreeNode, Poe2Passives.EncodeAscendancy(1)], gold: gold,
+            flags: [InstanceSessionPoe2.HaveAscendancyFlag, Poe2PassiveTree.CanRespecFlag]);
+        session.Handle(new LoginWriter().U16(InstancePassivesPoe2.AscendancyChoiceId).U8(0).U8(4).ToArray(), 0);
+        Assert.Equal((!changed, true, changed ? gold - 50 : gold), (session.Passives.Contains(T), session.Passives.Contains(A), session.Gold));
+    }
+
     [Fact]
     public void Without_the_rules_the_old_behaviour_stays()
     {
@@ -289,6 +343,17 @@ public class PassiveRulesPoe2Tests
         Assert.Empty(session.PassiveWeaponSets);
         Assert.Equal([], session.Handle(new LoginWriter().U16(InstancePassivesPoe2.AscendancyChoiceId).U8(0).U8(3).ToArray(), 0));
         Assert.Equal(0, session.AscendancyClass);
+    }
+
+    [Fact]
+    public void The_ascendancy_switch_alone_counts_its_nodes_by_the_rules()
+    {
+        var session = InWorld(2, rules: false, ascendancy: true, flags: ["AscendancyPoints1"]);
+        session.Handle(Chat("/ascendancy Titan"), 0);
+        session.Handle(Allocate(T), 0);
+        Assert.Equal((2, 1), (session.PassivePointsLeft, session.AscendancyPointsLeft));
+        session.Handle(Allocate(U), 0);   // another ascendancy's
+        Assert.Equal([T], session.Passives.Where(p => !Poe2Passives.IsRecord(p)).Select(p => (ushort)p));
     }
 
     // Beside the start: an attribute node, a notable with choices (Formative Years), a multiple choice node, whose option is
@@ -553,6 +618,197 @@ public class PassiveRulesPoe2Tests
         Assert.Equal(10, InstanceSessionPoe2.PassiveDamageIncrease(stats, false, false, false, false, false));
     }
 
+    // ---- The ascendancies on 1.0 (build 27491293; Agents/docs/poe2-passive-tree.md) ----------------------------------
+
+    // The Lich (row 14, ClassNo 3) and its variant the Abyssal Lich (row 15, ClassNo 4), as the Warrior's: the start N0,
+    // N1 whose stats the variant overrides by the graphless N2, a notable X that N1 and Y unlock, F behind a quest flag, the
+    // Weapon Masteries M1 and M2, the choice node Warband with the options Redblade and Mutewind, R that Redblade unlocks,
+    // and the option Opener that opens the main node Far.
+    const ushort N0 = 500, N1 = 501, N2 = 502, X = 503, Y = 504, F = 505, M1 = 506, M2 = 507, Warband = 508, R = 509, Opener = 510, Far = 511,
+        Redblade = 520, Mutewind = 521;
+    const uint OtherKey = 0x51;
+
+    static readonly Poe2PassiveTree LichTree = new(new Dictionary<ushort, Poe2PassiveTree.Node>
+    {
+        [Root] = new(Root, [A, N0]),
+        [A] = new(A, [Root, N1]),
+        [N0] = new(N0, [Root, N1, Y, F, M1, M2, Warband, Opener, X], Ascendancy: 14, AscendancyStart: true),
+        [N1] = new(N1, [N0, A], Ascendancy: 14),
+        [Y] = new(Y, [N0], Ascendancy: 14),
+        [X] = new(X, [N0], Ascendancy: 14, Free: true) { UnlockedBy = [N1, Y] },
+        [F] = new(F, [N0], Ascendancy: 14) { QuestFlag = "Hidden" },
+        [M1] = new(M1, [N0], Ascendancy: 14) { OnSet = true, SetOnly = true },
+        [M2] = new(M2, [N0], Ascendancy: 14) { OnSet = true, SetOnly = true },
+        [Warband] = new(Warband, [N0, R], Ascendancy: 14),
+        [R] = new(R, [Warband], Ascendancy: 14) { UnlockedBy = [Redblade] },
+        [Opener] = new(Opener, [N0, Far], Ascendancy: 14, Option: true),
+        [Far] = new(Far, [Opener]),
+    }, new Dictionary<ushort, IReadOnlyList<int>> { [Root] = [WarriorRow] },
+    [new(14, "Lich", "Lich", WarriorRow, 3), new(15, "Abyssal", "Abyssal Lich", WarriorRow, 4, Base: 14)],
+    new Dictionary<string, int> { ["AscendancyPoints1"] = 8 })
+    { Overrides = new Dictionary<int, IReadOnlyDictionary<ushort, ushort>> { [15] = new Dictionary<ushort, ushort> { [N1] = N2 } } };
+
+    static readonly Poe2Passives LichNodes = new(new[]
+    {
+        new Poe2Passives.Node(A, "a", "A", []), new(N1, "n1", "N1", [("maximum_mana_+%", 123, 50), ("damage_+%", DamageKey, 1)]),
+        new(N2, "n2", "N2", [("other", OtherKey, 2)]), new(X, "x", "X", []), new(Y, "y", "Y", [("maximum_mana_+%", 123, -50)]), new(F, "f", "F", []),
+        new(M1, "m1", "M1", []), new(M2, "m2", "M2", []), new(Warband, "warband", "Warband", [], Choices: [Redblade, Mutewind]), new(R, "r", "R", []),
+        new(Opener, "path", "Opener", []), new(Far, "far", "Far", []), new(Redblade, "redblade", "Redblade", []), new(Mutewind, "mutewind", "Mutewind", []),
+    }.ToDictionary(n => n.GraphId));
+
+    static InstanceSessionPoe2 Lich(List<string> log, byte classNo = 3, IEnumerable<string>? flags = null, IEnumerable<int>? passives = null)
+    {
+        var saved = passives?.ToList() ?? [];
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: WarriorRow),
+            passives: [.. saved, Poe2Passives.EncodeAscendancy(classNo)], questPassivePoints: 9, passiveNodes: LichNodes, gold: 1000,
+            questFlags: ["AscendancyPoints1", .. flags ?? []]) { PassiveLog = log.Add };
+        session.SetUpPassiveRules(LichTree, true, ascendancy: true);
+        session.Handle(AreaGenerated, 0);
+        return session;
+    }
+
+    static bool Has(InstanceSessionPoe2 session, ushort node) => session.Passives.Any(p => (ushort)p == node && !Poe2Passives.IsRecord(p));
+
+    static byte[] Choice(ushort id, byte row) => new LoginWriter().U16(id).U8(0).U8(row).ToArray();
+
+    [Theory]
+    [InlineData(InstancePassivesPoe2.FirstAscendancyChoiceId)]   // the first choice, wire 0x45 on 1.0
+    [InlineData(InstancePassivesPoe2.AscendancyChoiceId)]
+    public void Both_choice_messages_set_the_ascendancy_and_the_quest_flag(ushort id)
+    {
+        var session = InWorld(2, ascendancy: true, flags: [Poe2PassiveTree.FirstTrialFlag]);
+        session.Handle(Choice(id, 3), 0);
+        Assert.Equal(1, session.AscendancyClass);
+        Assert.Contains(InstanceSessionPoe2.HaveAscendancyFlag, session.QuestFlags);
+    }
+
+    [Fact]
+    public void A_refused_ascendancy_choice_sets_no_quest_flag()
+    {
+        var session = InWorld(2, ascendancy: true);
+        session.Handle(Choice(InstancePassivesPoe2.FirstAscendancyChoiceId, 99), 0);
+        Assert.DoesNotContain(InstanceSessionPoe2.HaveAscendancyFlag, session.QuestFlags);
+    }
+
+    [Fact]
+    public void A_variant_ascendancy_has_its_bases_nodes_with_its_own_stats()
+    {
+        List<string> log = [];
+        var session = Lich(log, flags: [InstanceSessionPoe2.HaveAscendancyFlag, Poe2PassiveTree.CanRespecFlag]);
+        session.Handle(Choice(InstancePassivesPoe2.FirstAscendancyChoiceId, 15), 0);
+        Assert.Equal(4, session.AscendancyClass);
+        var reply = session.Handle(Allocate(N1), 0);
+        Assert.Contains($"0001{N1:x4}", Convert.ToHexString(TreeOf(reply)), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains((OtherKey, 2), session.Sheet.Stats);
+        Assert.DoesNotContain(session.Sheet.Stats, s => s.Key == DamageKey);
+        Assert.True(Has(session, N1));
+        // The Lich itself keeps the node's own stats, and the entering sheet follows the same rule.
+        Assert.Contains((DamageKey, 1), Lich(log, passives: [N1]).Sheet.Stats);
+        int[] saved = [N1, Poe2Passives.EncodeAscendancy(4)];
+        Assert.Equal([("other", OtherKey, 2)], LichNodes.ModifiersOf(saved, 0, LichTree, WarriorRow));
+        Assert.Equal(2, LichNodes.ModifiersOf([N1, Poe2Passives.EncodeAscendancy(3)], 0, LichTree, WarriorRow).Count());
+        // A saved one enters with the overrides in its pools.
+        var again = Lich(log, classNo: 4, passives: [N1]);
+        Assert.Equal(Lich(log).Sheet.MaximumMana, again.PlayerMana);
+        Assert.DoesNotContain(log, l => l.Contains("refused"));
+    }
+
+    [Fact]
+    public void A_node_is_taken_only_with_all_that_unlock_it_and_keeps_them()
+    {
+        List<string> log = [];
+        var session = Lich(log);
+        session.Handle(Allocate(N1), 0);
+        session.Handle(Allocate(X), 0);
+        Assert.False(Has(session, X));
+        Assert.Equal($"passive refused: node {X}: needs {N1}, {Y}", Assert.Single(log));
+        session.Handle(Allocate(Y), 0);
+        session.Handle(Allocate(X), 0);
+        Assert.True(Has(session, X));
+        session.Handle(Refund(Y), 0);
+        Assert.True(Has(session, Y));
+        Assert.Equal((2, 1000u), (log.Count, session.Gold));
+    }
+
+    [Fact]
+    public void A_chosen_option_unlocks_its_nodes_and_may_not_be_changed_under_them()
+    {
+        List<string> log = [];
+        var session = Lich(log);
+        session.Handle(Allocate(Warband, choice: Mutewind), 0);
+        session.Handle(Allocate(R), 0);
+        Assert.False(Has(session, R));
+        session.Handle(Allocate(Warband, choice: Redblade), 0);
+        session.Handle(Allocate(R), 0);
+        Assert.True(Has(session, R));
+        session.Handle(Allocate(Warband, choice: Mutewind), 0);
+        Assert.Contains(Poe2Passives.Encode(Warband, Redblade), session.Passives);
+    }
+
+    [Fact]
+    public void A_node_with_a_quest_flag_needs_it()
+    {
+        List<string> log = [];
+        var session = Lich(log);
+        session.Handle(Allocate(F), 0);
+        Assert.False(Has(session, F));
+        Assert.Equal($"passive refused: node {F}: needs the quest flag Hidden", Assert.Single(log));
+        session = Lich(log, flags: ["Hidden"]);
+        session.Handle(Allocate(F), 0);
+        Assert.True(Has(session, F));
+    }
+
+    [Fact]
+    public void A_weapon_mastery_is_one_per_weapon_set_and_never_on_the_main_tree()
+    {
+        List<string> log = [];
+        var session = Lich(log);
+        int passivePoints = session.PassivePointsLeft;
+        session.Handle(Allocate(M1), 0);
+        Assert.False(Has(session, M1));
+        session.Handle(Allocate(M1, set: 1), 0);
+        Assert.Equal(new Dictionary<ushort, byte> { [M1] = 1 }, session.PassiveWeaponSets);
+        session.Handle(Allocate(M2, set: 1), 0);
+        Assert.False(Has(session, M2));
+        session.Handle(Allocate(M2, set: 2), 0);
+        Assert.Equal(new Dictionary<ushort, byte> { [M1] = 1, [M2] = 2 }, session.PassiveWeaponSets);
+        // The two sets share the ascendancy point, and neither costs a passive or weapon set point.
+        Assert.Equal((passivePoints, 0, 7), (session.PassivePointsLeft, session.WeaponSetPointsLeft, session.AscendancyPointsLeft));
+        // Any other ascendancy node goes on the main tree.
+        session.Handle(Allocate(Y, set: 1), 0);
+        Assert.False(session.PassiveWeaponSets.ContainsKey(Y));
+        Assert.True(Has(session, Y));
+    }
+
+    [Fact]
+    public void An_ascendancy_node_opens_the_main_nodes_beside_it_but_not_the_other_way()
+    {
+        List<string> log = [];
+        var session = Lich(log);
+        session.Handle(Allocate(Far), 0);
+        Assert.False(Has(session, Far));
+        session.Handle(Allocate(Opener), 0);
+        session.Handle(Allocate(Far), 0);
+        Assert.True(Has(session, Far));
+        // Without its option Far is cut off, and A leads to no ascendancy node of another class.
+        session.Handle(Refund(Opener), 0);
+        Assert.True(Has(session, Opener));
+        Assert.Contains(N1, LichTree.Unconnected(new Dictionary<ushort, byte> { [A] = 0, [N1] = 0 }, WarriorRow, 0));
+    }
+
+    [Fact]
+    public void A_passive_that_lowers_the_maximum_mana_takes_the_mana_above_it()
+    {
+        List<string> log = [];
+        var session = Lich(log);
+        int before = session.PlayerMana;
+        var reply = session.Handle(Allocate(Y), 0);
+        int maximum = session.Sheet.MaximumMana;
+        Assert.True(maximum < before);
+        Assert.Equal(maximum, session.PlayerMana);
+        Assert.Contains(reply, m => m.SequenceEqual(InstanceCombatPoe2.LifeUpdate(InstanceSessionPoe2.DefaultPlayerId, maximum, InstanceCombatPoe2.ManaPool)));
+    }
+
     [Fact]
     public void The_generated_tree_matches_the_client_data_when_present()
     {
@@ -569,5 +825,131 @@ public class PassiveRulesPoe2Tests
         // Every ascendancy start sits beside its class's start.
         foreach (var start in Enumerable.Range(0, 65536).Select(i => tree.Find((ushort)i)).OfType<Poe2PassiveTree.Node>().Where(n => n.AscendancyStart))
             Assert.Contains(start.Adjacent, n => tree.Find(n) is { } r && r.Ascendancy is null);
+        // 1.0's locks and overrides, and the only two ascendancy nodes beside a main node that is not a class start.
+        Assert.Equal([41401, 62743, 46070], tree.Find(28254)!.UnlockedBy.Select(n => (int)n));
+        Assert.Equal("AscendancyHuntress3HiddenNotableUnlocked", tree.Find(30100)!.QuestFlag);
+        Assert.True(tree.Find(32805) is { SetOnly: true, OnSet: true });
+        Assert.Equal(12474, tree.Overrides[15][2995]);
+        Assert.Contains((ushort)3936, tree.Find(57253)!.Adjacent);
+        Assert.Contains((ushort)4739, tree.Find(12795)!.Adjacent);
+    }
+
+    [Fact]
+    public void A_bridge_goes_while_another_way_stands_and_the_last_one_stays()
+    {
+        var tree = new Poe2PassiveTree(new Dictionary<ushort, Poe2PassiveTree.Node>
+        {
+            [Root] = new(Root, [A, D]), [A] = new(A, [Root, C]), [D] = new(D, [Root, C]), [C] = new(C, [A, D]),
+        }, new Dictionary<ushort, IReadOnlyList<int>> { [Root] = [0, WarriorRow] });
+        var saved = new List<IReadOnlyCollection<int>>();
+        var session = InWorld(3, saved: saved);
+        session.SetUpPassiveRules(tree, true);
+        foreach (ushort node in new[] { A, C, D }) session.Handle(Allocate(node), 0);
+        Assert.Equal((0, 1000u), (session.PassivePointsLeft, session.Gold));
+        Assert.NotEmpty(session.Handle(Refund(A), 1));
+        Assert.Equal((1, 990u), (session.PassivePointsLeft, session.Gold));
+        Assert.Equal([C, D], saved[^1].Select(p => (ushort)p).Order());
+        int writes = saved.Count;
+        session.Handle(Refund(D), 2);
+        Assert.Equal((1, 990u, writes), (session.PassivePointsLeft, session.Gold, saved.Count));
+        Assert.Equal([C, D], session.Passives.Select(p => (ushort)p).Order());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void A_way_of_the_other_weapon_set_holds_no_node_of_this_one(byte active)
+    {
+        // A is the shared bridge to C, which only set one has; D leads to C too.
+        var tree = new Poe2PassiveTree(new Dictionary<ushort, Poe2PassiveTree.Node>
+        {
+            [Root] = new(Root, [A, D, W]), [A] = new(A, [Root, C]), [D] = new(D, [Root, C]), [C] = new(C, [A, D]), [W] = new(W, [Root], WeaponPoints: 100),
+        }, new Dictionary<ushort, IReadOnlyList<int>> { [Root] = [0, WarriorRow] });
+        foreach (byte way in new byte[] { 1, 2 })
+        {
+            var saved = new List<IReadOnlyCollection<int>>();
+            var session = InWorld(10, saved: saved);
+            session.SetUpPassiveRules(tree, true);
+            session.Handle(Allocate(W), 0);
+            session.Handle(Allocate(A), 0);
+            session.Handle(Allocate(C, 1), 0);
+            session.Handle(Allocate(D, way), 0);
+            Assert.Equal(new Dictionary<ushort, byte> { [C] = 1, [D] = way }, session.PassiveWeaponSets);
+            if (active == 1) session.Handle(Swap(1), 1);
+            var before = session.Passives.ToArray();
+            session.Handle(Refund(A), 2);
+            Assert.Equal(way == 2, session.Passives.Contains(A));            // only set one's own way lets the bridge go
+            if (way == 2) Assert.Equal((before.Length, 1000u), (session.Passives.Count, session.Gold));
+            Assert.Equal(session.Passives.Order(), saved[^1].Order());
+            Assert.Equal(new Dictionary<ushort, byte> { [C] = 1, [D] = way }, session.PassiveWeaponSets);
+        }
+    }
+
+    [Fact]
+    public void An_edit_of_one_weapon_branch_leaves_the_ascendancy_and_the_other_branch()
+    {
+        var saved = new List<IReadOnlyCollection<int>>();
+        int[] start = [A, W, S, Poe2Passives.EncodeWeaponSet(D, 1), B, Poe2Passives.EncodeWeaponSet(B, 2), D, Poe2Passives.EncodeAscendancy(1)];
+        var session = InWorld(8, ascendancy: true, passives: start, saved: saved, flags: null);
+        Assert.Equal(1, session.AscendancyClass);
+        Assert.Equal(new Dictionary<ushort, byte> { [B] = 2, [D] = 1 }, session.PassiveWeaponSets);
+        var others = session.Passives.Where(p => p != B && p != Poe2Passives.EncodeWeaponSet(B, 2)).Order().ToArray();
+        session.Handle(Refund(B), 1);
+        Assert.Equal(others, saved[^1].Order());
+        var again = InWorld(8, ascendancy: true, passives: saved[^1]);
+        again.Handle(Swap(1), 1);
+        Assert.Equal(1, again.AscendancyClass);
+        Assert.Equal(new Dictionary<ushort, byte> { [D] = 1 }, again.PassiveWeaponSets);
+        Assert.Equal(others, again.Passives.Order());
+        Assert.Contains(S, again.Passives.Select(p => (ushort)p));
+        Assert.Equal(session.PassivePointsLeft, again.PassivePointsLeft);
+    }
+
+    [Fact]
+    public void A_node_unknown_to_the_table_stays_saved_costs_its_point_and_gives_nothing()
+    {
+        InstanceSessionPoe2 Enter(bool full, IEnumerable<int> passives, List<IReadOnlyCollection<int>> saved)
+        {
+            var rows = new Dictionary<ushort, Poe2PassiveTree.Node> { [Root] = new(Root, [A, D]), [A] = new(A, full ? [Root, B] : [Root]), [D] = new(D, [Root]) };
+            if (full) rows[B] = new(B, [A]);
+            var known = new Poe2Passives(rows.Keys.Where(n => n != Root).ToDictionary(n => n, n => new Poe2Passives.Node(n, "n" + n, "n", [("s" + n, 0x7000u + n, 5)])), respecPrices: [10]);
+            var s = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: WarriorRow), passives: passives, onPassives: saved.Add,
+                questPassivePoints: 3, passiveNodes: known, gold: 100);
+            s.SetUpPassiveRules(new Poe2PassiveTree(rows, new Dictionary<ushort, IReadOnlyList<int>> { [Root] = [0, WarriorRow] }), true);
+            s.Handle(AreaGenerated, 0);
+            return s;
+        }
+        ushort[] Given(InstanceSessionPoe2 s) => [.. s.Sheet.Stats.Where(x => x.Key is > 0x7000 and < 0x7200 && x.Value == 5).Select(x => (ushort)(x.Key - 0x7000)).Order()];
+        var saved = new List<IReadOnlyCollection<int>>();
+        var small = Enter(false, [A, B], saved);
+        Assert.Equal((2, 1), (small.Passives.Count, small.PassivePointsLeft));
+        Assert.Equal([A], Given(small));
+        small.Handle(Allocate(D), 1);
+        Assert.Equal([A, B, D], saved[^1].Select(p => (ushort)p).Order());
+        Assert.Equal(0, small.PassivePointsLeft);                       // no point of the unknown node came free
+        var whole = Enter(true, saved[^1], []);
+        Assert.Equal([A, B, D], Given(whole));
+        Assert.Equal(0, whole.PassivePointsLeft);
+    }
+
+    [Fact]
+    public void Charges_above_the_other_sets_cap_stay_until_their_time_is_up()
+    {
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Mana: 48, ClassRow: WarriorRow), passives: SetAllocations, passiveNodes: SetNodes);
+        session.SetUpPassiveRules(Tree, true);
+        session.Handle(AreaGenerated, 0);
+        int Power(double t) => session.Charges(ChargeTypePoe2.Power, t);
+        session.GainCharges(ChargeTypePoe2.Power, 20, 0);
+        Assert.Equal(5, Power(0));                                      // 3 and the two of set one
+        session.Handle(Swap(1), 1);
+        Assert.Equal(5, Power(1));                                      // a higher cap gives none
+        session.GainCharges(ChargeTypePoe2.Power, 20, 1);
+        Assert.Equal(7, Power(1));
+        session.Handle(Swap(0), 2);
+        session.Tick(2.5);
+        Assert.Equal(7, Power(2.5));                                    // above the cap of five, and kept
+        session.Handle(Swap(1), 3);
+        session.GainCharges(ChargeTypePoe2.Power, 1, 4);
+        Assert.Equal((7, 7, 0), (Power(4), Power(33.9), Power(34)));    // the gain starts set two's 30 s anew
     }
 }

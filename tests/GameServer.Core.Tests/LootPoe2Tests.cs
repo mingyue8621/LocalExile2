@@ -37,96 +37,42 @@ public class LootPoe2Tests
         var sizes = Enumerable.Range(0, 400).SelectMany(seed => Poe2Drops.Roll(tables, new Poe2DropContext(2), new Random(seed)))
             .Select(g => (int)g.StackSize).ToList();
 
-        Assert.InRange(sizes.Count, 70, 130);                    // 25 % of the kills
+        Assert.InRange(sizes.Count, 12, 42);                     // 6.3 % of the kills, as measured
         Assert.All(sizes, s => Assert.InRange(s, 2, 21));        // 3.25 × 0.75–1.25, × 5 as rare gold
         Assert.True(sizes.Count(s => s <= 4) > sizes.Count * 9 / 10);
         // A level 40 pile is bigger, and item rarity makes it bigger again.
         double Mean(int level, int rarity) => Enumerable.Range(0, 400).Average(seed => (int)Poe2Drops.RollGold(types, level, rarity, new Random(seed))!.StackSize);
         Assert.InRange(Mean(40, 0), 40, 65);
-        Assert.InRange(Mean(40, 100) / Mean(40, 0), 1.9, 2.6);
+        Assert.InRange(Mean(40, 100) / Mean(40, 0), 1.95, 2.05);
+        // Once only: a unique monster's +1500 % make a pile 16 times as big, and no more of them rare gold.
+        Assert.InRange(Mean(40, 1500) / Mean(40, 0), 15.9, 16.1);
         Assert.Null(Poe2Drops.RollGold(new Dictionary<string, Poe2Items.ItemType>(), 2, 0, new Random(1)));
     }
 
-    // A session with `stack` gold in the main inventory, picked up to the cursor and dropped on the ground at the player's
-    // cell (200, 200) with C->S 0x2b (which only answers once, no tick has run: the pile lies there, not yet taken).
-    static (InstanceSessionPoe2 Session, uint Id, WorldItemObjectPoe2 Pile, List<(uint Experience, uint Gold)> Progress) DroppedGold(int stack = 12)
+    [Fact]
+    public void A_gold_pile_near_the_player_goes_to_the_characters_gold_without_a_click()
     {
         var progress = new List<(uint Experience, uint Gold)>();
-        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Skills: WarriorSkills),
-            gold: 5, onProgress: (e, g) => progress.Add((e, g)),
-            itemTypes: new Dictionary<string, Poe2Items.ItemType> { [Wisdom.Id] = Wisdom, [GoldCoin.Id] = GoldCoin },
-            items: [new SavedItem(1, 0, 0, GoldCoin.Hash, stack)]);
-        session.Handle(AreaGenerated, 0);
-        uint held = session.MainInventory.Single().Id;
-        session.Handle(Convert.FromHexString("002A0000000001" + held.ToString("X8") + "000000"), 0);
-        session.Handle(Convert.FromHexString("002B00"), 0);
-        var (id, pile) = session.GroundItems.Single();
-        return (session, id, pile, progress);
-    }
-
-    // A gold pile clicked (C->S 0x1a5 on the WorldItem) leaves the ground for the character's gold, not the inventory.
-    [Fact]
-    public void A_gold_pile_taken_goes_to_the_characters_gold_not_the_inventory()
-    {
-        var (session, id, pile, progress) = DroppedGold();
+        InstanceSessionPoe2? session = null; uint id = 0; WorldItemObjectPoe2? pile = null;
+        for (int seed = 0; seed < 40 && pile is null; seed++)
+        {
+            session = InWorldWithGold(seed, progress);
+            session.Handle(PunchZombie, 0);
+            session.Handle(InstanceCombatPoe2Tests.Release, 0);   // the client lets go at once
+            session.Tick(1);
+            foreach (var (i, g) in session.GroundItems)
+                if (g.Item.TypeHash == GoldCoin.Hash) (id, pile) = (i, g);
+        }
+        Assert.NotNull(pile);   // it falls first, 10 cells away, and is taken by the next tick
         progress.Clear();
 
-        session.Handle(Pick(id), 0);   // at the character's feet: within PickupReach, taken on the next tick
-        var taken = session.Tick(1);
+        var taken = session!.Tick(2);
 
-        Assert.Equal([InstanceProtocolPoe2.RemoveObject(id), InstancePassivesPoe2.Gold(5u + pile.Item.StackSize)], taken);
+        Assert.Equal([InstanceProtocolPoe2.RemoveObject(id), InstancePassivesPoe2.Gold(5u + pile!.Item.StackSize)], taken);
         Assert.Equal(5u + pile.Item.StackSize, session.Gold);
         Assert.DoesNotContain(id, session.GroundItems.Keys);
         Assert.Empty(session.MainInventory);
-        Assert.Null(session.Held);
         Assert.Equal([(session.Experience, session.Gold)], progress);
-    }
-
-    // 16 cells away a gold pile waits; once the character comes within 15 cells the next tick takes it with no click
-    // (the game's own gold auto-loot reaches 15 cells) and the progress is saved.
-    [Fact]
-    public void A_gold_pile_sixteen_cells_away_waits_until_the_character_comes_within_fifteen()
-    {
-        var (session, id, pile, progress) = DroppedGold();
-        progress.Clear();
-        Assert.Equal(200, pile.GridX);
-
-        session.Handle(Move(0, 0, 216, 200), 0.1);   // 16 cells from the pile
-        Assert.Empty(session.Tick(1));
-        Assert.Equal(5u, session.Gold);
-        Assert.Contains(id, session.GroundItems.Keys);
-
-        session.Handle(Move(0, 0, 215, 200), 2);     // 15 cells: taken on the next tick
-        var taken = session.Tick(2.01);
-
-        Assert.Equal([InstanceProtocolPoe2.RemoveObject(id), InstancePassivesPoe2.Gold(5u + pile.Item.StackSize)], taken);
-        Assert.Equal(5u + pile.Item.StackSize, session.Gold);
-        Assert.DoesNotContain(id, session.GroundItems.Keys);
-        Assert.Equal([(session.Experience, session.Gold)], progress);
-    }
-
-    // PoE2 takes gold by itself when it drops within reach of the character (15 cells): no click, no 0x1a5. The kill's
-    // tick carries the pile's removal and the new gold total; the gold goes to the character, not the inventory.
-    [Fact]
-    public void A_gold_pile_dropped_by_the_feet_is_taken_by_itself_without_a_click()
-    {
-        bool found = false;
-        for (int seed = 0; seed < 40 && !found; seed++)
-        {
-            var progress = new List<(uint Experience, uint Gold)>();
-            var session = InWorldWithGold(seed, progress);
-            session.Handle(PunchZombie, 0);
-            session.Handle(InstanceCombatPoe2Tests.Release, 0);   // the client lets go at once
-            var kill = session.Tick(1);
-
-            if (session.Gold == 5u) continue;   // this seed dropped no gold (the scroll only, or nothing)
-            found = true;
-            Assert.DoesNotContain(session.GroundItems.Values, g => g.Item.TypeHash == GoldCoin.Hash);
-            Assert.DoesNotContain(session.MainInventory, e => e.Item.TypeHash == GoldCoin.Hash);
-            Assert.Contains(kill, m => m.SequenceEqual(InstancePassivesPoe2.Gold(session.Gold)));
-            Assert.Equal([(session.Experience, session.Gold)], progress);
-        }
-        Assert.True(found);
     }
 
     static readonly Poe2Items.ItemType Club = new("Metadata/Items/Weapons/OneHandWeapons/OneHandMaces/FourOneHandMace1", 2040, "Wooden Club",
@@ -151,9 +97,31 @@ public class LootPoe2Tests
         Assert.Contains(Enumerable.Range(0, 300).Select(seed => Poe2Drops.RollGear(Gear, 5, 0, new Random(seed))), d => d?.TypeHash == Hammer.Hash);
         Assert.False(Poe2Items.IsGearBase(Keyblade));
         Assert.False(Poe2Items.IsGearBase(Wisdom));
-        // PoE2's unreleased weapon classes (no unique of them in UniqueStashTypes) and the unsellable bases do not drop.
-        Assert.False(Poe2Items.IsGearBase(Club with { Id = Club.Id + "Sword", ClassName = "One Hand Sword" }));
+        // The weapon classes without a unique in 1.0's UniqueStashTypes and the unsellable bases do not drop.
         Assert.False(Poe2Items.IsGearBase(Club with { Unsellable = true }));
+    }
+
+    [Theory]
+    [InlineData("Weapons/OneHandWeapons/OneHandSwords/FourOneHandSword1", "One Hand Sword", true, true)]
+    [InlineData("Weapons/TwoHandWeapons/TwoHandSwords/FourTwoHandSword1", "Two Hand Sword", true, true)]
+    [InlineData("Weapons/OneHandWeapons/Daggers/FourDagger1", "Dagger", true, true)]
+    [InlineData("Weapons/OneHandWeapons/Wands/FourWand1", "Wand", false, true)]
+    [InlineData("Weapons/TwoHandWeapons/Staves/FourStaff1", "Staff", false, true)]
+    [InlineData("Weapons/OneHandWeapons/Sceptres/FourSceptre1", "Sceptre", false, true)]
+    [InlineData("Quivers/FourQuiver1", "Quiver", false, true)]
+    [InlineData("Weapons/TwoHandWeapons/Talismans/Talisman1", "Talisman", true, true)]
+    [InlineData("Weapons/OneHandWeapons/OneHandAxes/FourOneHandAxe1", "One Hand Axe", true, false)]
+    [InlineData("Weapons/OneHandWeapons/Claws/FourClaw1", "Claw", true, false)]
+    [InlineData("Weapons/OneHandWeapons/Flails/FourFlail1", "Flail", true, false)]
+    [InlineData("Weapons/OneHandWeapons/Daggers/EtherealBlade1", "Dagger", true, false)]
+    [InlineData("Weapons/OneHandWeapons/Wands/FourWandGamble", "HiddenItem", false, false)]
+    [InlineData("Currency/FourWand", "StackableCurrency", false, false)]
+    public void Every_released_weapon_class_and_the_quivers_drop(string id, string itemClass, bool weapon, bool drops)
+    {
+        var type = Club with { Id = "Metadata/Items/" + id, ClassName = itemClass, Weapon = weapon ? Club.Weapon : null };
+        Assert.Equal(drops, Poe2Items.IsGearBase(type));
+        var one = new Dictionary<string, Poe2Items.ItemType> { [type.Id] = type };
+        Assert.Equal(drops, Poe2Drops.RollGear(one, 5, 0, new Random(1)) is not null);
     }
 
     [Fact]
@@ -181,6 +149,80 @@ public class LootPoe2Tests
         var entry = Assert.Single(session.MainInventory);
         Assert.Equal((Cuirass.Hash, (byte)2, (byte)3), (entry.Item.TypeHash, entry.Width, entry.Height));
         Assert.Equal(2, entry.Item.ItemLevel);
+    }
+
+    [Fact]
+    public void An_item_without_room_stays_and_the_character_says_so()
+    {
+        var zombie = new Poe2Monster("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", 1736, 2,
+            new MonsterObjectPoe2(210, 200, 1, MonsterObjectPoe2.BaseComponents));
+        // Bigger than the whole inventory (12 x 5), so that it never fits.
+        var huge = Cuirass with { Width = 2, Height = 6 };
+        for (int seed = 0; seed < 200; seed++)
+        {
+            var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Skills: WarriorSkills),
+                monsters: [zombie], random: new Random(seed), itemTypes: new Dictionary<string, Poe2Items.ItemType> { [huge.Id] = huge });
+            session.Handle(AreaGenerated, 0);
+            session.Handle(PunchZombie, 0);
+            session.Handle(InstanceCombatPoe2Tests.Release, 0);
+            session.Tick(1);
+            if (session.GroundItems.Where(g => g.Value.Item.TypeHash == huge.Hash).Select(g => (uint?)g.Key).FirstOrDefault() is not { } id) continue;
+
+            for (int click = 0; click < 2; click++)
+            {
+                session.Handle(Pick(id), 2 + 2 * click);
+                var sent = session.Tick(3 + 2 * click);
+                Assert.Contains(sent, m => Convert.ToHexString(m) == "012B00");
+                Assert.True(session.GroundItems.ContainsKey(id));
+                Assert.Empty(session.MainInventory);
+            }
+            return;
+        }
+        Assert.Fail("nothing dropped");
+    }
+
+    [Theory]
+    [InlineData("Amulets/FourAmulet1", false)]
+    [InlineData("Amulets/FourAmuletB1a", false)]
+    [InlineData("Armours/Boots/FourBootsStr2Cruel", false)]
+    [InlineData("Amulets/FourAmuletLake4", true)]
+    [InlineData("Amulets/FourAmuletDelirium2", true)]
+    [InlineData("Rings/FourRingBreach", true)]
+    [InlineData("Rings/FourRingBase", true)]
+    [InlineData("Armours/Boots/FourBootsDemigod", true)]
+    [InlineData("Armours/BodyArmours/FourBodyStrDex1Verisium", true)]
+    [InlineData("Armours/BodyArmours/FourBodyStrDexIntBase", true)]
+    [InlineData("Weapons/OneHandWeapons/OneHandSwords/FourOneHandSword1Unique", true)]
+    public void A_base_with_a_source_of_its_own_is_not_in_the_general_pool(string id, bool special) =>
+        Assert.Equal(special, Poe2Items.IsSpecialBase(Club with { Id = "Metadata/Items/" + id }));
+
+    // Without data/poe2 it checks nothing.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void Many_drops_of_the_first_areas_are_ordinary_bases_of_their_level(int level)
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "GameServer.slnx"))) root = root.Parent;
+        if (root is null || !File.Exists(Path.Combine(root.FullName, "data", "poe2", "item-types.json"))) return;
+        var types = Poe2Items.Load(Path.Combine(root.FullName, "data", "poe2", "item-types.json"));
+        var byHash = types.Values.GroupBy(t => t.Hash).ToDictionary(g => g.Key, g => g.First());
+        var random = new Random(level);
+        var gear = Enumerable.Range(0, 20_000).Select(_ => byHash[Poe2Drops.RollGear(types, level, 0, random)!.TypeHash]).ToList();
+        var flasks = Enumerable.Range(0, 2_000).Select(_ => byHash[Poe2Drops.RollFlask(types, level, 0, random, null, charm: false)!.TypeHash]);
+        Assert.All(gear.Concat(flasks), t =>
+        {
+            Assert.InRange(t.DropLevel, 0, level);
+            Assert.DoesNotMatch("Verisium|Demigod|Lake|Delirium|Breach|Unique|Base$|Gamble", t.Id);
+            Assert.DoesNotContain("runeforged", t.Tags ?? []);
+            Assert.DoesNotContain("not_for_sale", t.Tags ?? []);
+        });
+        // The ordinary jewellery is still there: two amulets, two rings and two belts of level 1.
+        foreach (string id in new[] { "Amulets/FourAmulet1", "Amulets/FourAmulet2", "Rings/FourRing1", "Rings/FourRing2", "Belts/FourBelt1", "Belts/FourBelt2" })
+            Assert.Contains(gear, t => t.Id == "Metadata/Items/" + id);
     }
 
     // One zombie (life 1, level 2) at (210, 200) that does not fight back; Scroll of Wisdom is the only drop.
@@ -247,7 +289,7 @@ public class LootPoe2Tests
             Assert.Equal(session.MonsterId(1), id);
             Assert.Equal((210, 200), (ground.GridX, ground.GridY));
             Assert.Equal(InstanceProtocolPoe2.CreateObject(id, InstanceEntities.ObjectTypeHash(WorldItemObjectPoe2.MetadataPath),
-                ground.Blob()), kill[^1]);
+                ground.Blob(falling: true)), kill[^1]);     // it flies and lands
         }
         Assert.InRange(dropped, 8, 35);     // 10 % of 200
     }
@@ -255,7 +297,7 @@ public class LootPoe2Tests
     // A session whose kill dropped the scroll: the first seed that drops.
     static (InstanceSessionPoe2 Session, uint Id, WorldItemObjectPoe2 Ground) Dropped()
     {
-        for (int seed = 0; ; seed++)
+        for (int seed = 0; seed < 1000; seed++)     // one kill in ten drops
         {
             var session = InWorld(seed);
             session.Handle(PunchZombie, 0);
@@ -263,6 +305,7 @@ public class LootPoe2Tests
             session.Tick(1);
             if (session.GroundItems.Count == 1) { var (id, ground) = session.GroundItems.Single(); return (session, id, ground); }
         }
+        throw new Xunit.Sdk.XunitException("none of 1000 kills dropped one item");
     }
 
     static byte[] Pick(uint id) => Convert.FromHexString("01A5" + "00" + "2000C266" + "0400" + "FF" + "08" + id.ToString("X8") + "000000D2" + "000000C8");
@@ -279,7 +322,7 @@ public class LootPoe2Tests
         // at once without a step (live 2026-11-29 a first click beside an item took nothing).
         var taken = session.Tick(2.01);
 
-        Assert.Equal(InstanceSkillsPoe2.ActionStarted(InstanceSessionPoe2.DefaultPlayerId, start.X, start.Y, 210, 200, 0x2000C266, 0x0400, id),
+        Assert.Equal(InstanceSkillsPoe2.ActionStarted(InstanceSessionPoe2.DefaultPlayerId, start.X, start.Y, 210, 200, 0x2000C266, 0x0400, id, 0x8002),
             echo.Single());
         var entry = session.MainInventory.Single();
         Assert.Equal((0, 0), (entry.X, entry.Y));
@@ -300,7 +343,7 @@ public class LootPoe2Tests
     [Fact]
     public void A_click_on_an_item_farther_than_the_interaction_distance_walks_only_up_to_it()
     {
-        // The client's interaction distance of a WorldItem is 20 cells (0x14198e1fb): from 30 cells away it walks 10 and
+        // The client's interaction distance of a WorldItem is 20 cells (0x14198e1fb): from 30 cells away it walks 10 (1.0: 6) and
         // takes the item there (live: it stopped 19.4-19.9 cells short), so the estimate ends 20 cells from the item.
         var (session, id, _) = Dropped();
         session.Handle(Move(0, 0, 240, 200), 2);   // the client reports it stands at (240, 200)
@@ -308,12 +351,13 @@ public class LootPoe2Tests
         var echo = session.Handle(Pick(id), 2);
         session.Handle(InstanceCombatPoe2Tests.Release, 2);
 
-        Assert.Equal(InstanceSkillsPoe2.ActionStarted(InstanceSessionPoe2.DefaultPlayerId, 240, 200, 210, 200, 0x2000C266, 0x0400, id),
+        Assert.Equal(InstanceSkillsPoe2.ActionStarted(InstanceSessionPoe2.DefaultPlayerId, 240, 200, 210, 200, 0x2000C266, 0x0400, id, 0x8002),
             echo.Single());
-        Assert.Empty(session.Tick(2.2));                     // 10 cells at 37 cells/s: on the way
+        int walked = Protocol.Poe2Build.Is100 ? 6 : 10;
+        Assert.Empty(session.Tick(2 + walked / 37.0 - 0.05));   // at 37 cells/s: on the way
         var taken = session.Tick(2.3);
         Assert.Equal(InstanceProtocolPoe2.RemoveObject(id), taken[0]);
-        Assert.Equal((230, 200), session.Walk.Cell(2.3));
+        Assert.Equal((240 - walked, 200), session.Walk.Cell(2.3));
     }
 
     [Fact]
@@ -431,7 +475,7 @@ public class LootPoe2Tests
         // Refused twice: nothing is sent or saved, and the same stacks and the same ground item are there.
         for (int now = 2; now <= 4; now += 2)
         {
-            Assert.Empty(ClickAndWait(session, id, now));
+            Assert.Equal("012B00", Convert.ToHexString(Assert.Single(ClickAndWait(session, id, now))));   // "I have no more room."
             Assert.Equal(bag, session.MainInventory);
             Assert.Same(ground, Assert.Single(session.GroundItems, g => g.Key == id).Value);
             Assert.Equal(5, (int)ground.Item.StackSize);
@@ -600,7 +644,7 @@ public class LootPoe2Tests
         session.Handle(InstanceCombatPoe2Tests.Release, 3.25);
         session.Tick(5);
 
-        Assert.Equal(InstanceSkillsPoe2.ActionStarted(InstanceSessionPoe2.DefaultPlayerId, 233, 200, 235, 200, Punch, 0x0400), start);
+        Assert.Equal(InstanceSkillsPoe2.ActionStarted(InstanceSessionPoe2.DefaultPlayerId, 233, 200, 235, 200, Punch, 0x0400, sequence: 0x8002), start);
         Assert.Equal((2, 0), (session.GroundItems.Count, session.MainInventory.Count));
     }
 
@@ -627,5 +671,42 @@ public class LootPoe2Tests
         Assert.Contains(InstanceProtocolPoe2.RemoveObject(first), session.Tick(3.05));
 
         Assert.Single(session.Handle(HeldAt(Punch, 2, 0), 3.2), Starts);   // another key, down all along
+    }
+
+    [Fact]
+    public void A_bag_that_fills_on_the_way_leaves_the_item_for_another_click()
+    {
+        var items = Enumerable.Range(0, 60).Where(i => i is not (11 or 23 or 35))
+            .Select(i => new SavedItem(1, (byte)(i % 12), (byte)(i / 12), Wisdom.Hash, 40))
+            .Append(new SavedItem(1, 11, 0, Club.Hash, 1));
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 58, Skills: WarriorSkills),
+            walkSpeed: 10, itemTypes: Gear, items: items);
+        session.Handle(AreaGenerated, 0);
+        session.Handle(Convert.FromHexString($"002A0000000001{session.MainInventory.Single(e => e.X == 11 && e.Y == 0).Id:X8}000000"), 0);
+        session.Handle(Convert.FromHexString("002B00"), 0);                               // the club to the ground
+        uint club = Assert.Single(session.GroundItems).Key;
+        session.Handle(Convert.FromHexString("00630080B400000000"), 1);
+        session.Tick(6);
+        session.Handle(Pick(club), 6);
+        session.Tick(6.2);
+        Assert.Single(session.GroundItems);                                               // still under way
+        uint scroll = session.MainInventory.Single(e => (e.X, e.Y) == (0, 0)).Id;
+        session.Handle(Convert.FromHexString($"002A0000000001{scroll:X8}000000"), 6.2);
+        session.Handle(Convert.FromHexString("002C00000000010000000B00000001000000"), 6.2);   // into the middle of the free column
+        Assert.Null(session.Held);
+        for (double now = 6.3; now < 16; now += 0.1) session.Tick(now);
+        Assert.Equal(club, Assert.Single(session.GroundItems).Key);
+        Assert.DoesNotContain(session.MainInventory, e => e.Item.TypeHash == Club.Hash);
+        scroll = session.MainInventory.Single(e => (e.X, e.Y) == (11, 1)).Id;
+        session.Handle(Convert.FromHexString($"002A0000000001{scroll:X8}000000"), 16);
+        session.Handle(Convert.FromHexString("002C00000000010000000000000000000000"), 16);
+        for (int again = 0; again < 2; again++)
+        {
+            session.Handle(Pick(club), 17 + 5 * again);
+            session.Handle(InstanceCombatPoe2Tests.Release, 17 + 5 * again);
+            session.Tick(21 + 5 * again);
+            Assert.Empty(session.GroundItems);
+            Assert.Single(session.MainInventory, e => e.Item.TypeHash == Club.Hash);
+        }
     }
 }

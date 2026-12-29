@@ -208,7 +208,31 @@ public class ModsPoe2Tests
         if (mod is not null) Assert.Equal(weight, all.Single(c => c.Mod.Id == mod).Weight);
     }
 
+    // poe2db's Daggers page of 1.0.0c (2026-12-26): its melee levels weigh half of the one hand maces', which share the tag
+    // one_hand_weapon. A page's number replaces only its own guess, never the guess for another class.
     [Fact]
+    public void The_daggers_have_their_own_weights_and_no_other_guess_moved()
+    {
+        if (Real() is not { } table || table.ById("Dexterity1")?.Guessed?.Contains("dagger") != false) return;   // needs data of these weights
+        string[] dagger = ["default", "weapon", "onehand", "dagger", "one_hand_weapon"], mace = ["default", "weapon", "onehand", "mace", "one_hand_weapon"],
+            spear = ["default", "weapon", "onehand", "spear", "one_hand_weapon"], bow = ["default", "weapon", "twohand", "bow", "ranged", "two_hand_weapon"];
+        int[] Melee(string[] tags) => [.. Enumerable.Range(2, 4).Select(n => Poe2ModTable.Weight(table.ById("GlobalMeleeSkillGemLevelWeapon" + n)!, tags))];
+        Assert.Equal([375, 250, 125, 50], Melee(dagger));
+        Assert.Equal([375, 250, 125, 50], Melee(spear));
+        Assert.Equal([750, 500, 250, 100], Melee(mace));
+        Assert.Equal([0, 0, 0, 0], Melee(bow));
+        Assert.Equal(500, Poe2ModTable.Weight(table.ById("Dexterity1")!, dagger));
+        foreach (string id in new[] { "DamagingAilmentMagnitude1", "DamagingAilmentMagnitude2" })
+        {
+            var mod = table.ById(id)!;
+            Assert.Equal((500, 1000, 1000), (Poe2ModTable.Weight(mod, dagger), Poe2ModTable.Weight(mod, bow), Poe2ModTable.Weight(mod, spear)));
+            Assert.Equal(["bow", "crossbow", "spear", "sword"], mod.Guessed!.Order(StringComparer.Ordinal));
+        }
+        Assert.Equal(2810, table.Mods.Sum(m => m.SpawnWeights.Count(w => w.Weight > 0 && m.Guessed?.Contains(w.Tag) == true)));
+    }
+
+    [Fact]
+    [Trait("Speed", "Slow")]
     public void The_real_iron_ring_withered_wand_and_flask()
     {
         if (Real() is not { } table) return;
@@ -242,5 +266,76 @@ public class ModsPoe2Tests
             if (table.Roll(ring, 1, Poe2ModTable.Suffix, [], random)!.Hash == str.Hash) hits++;
         double expected = suffixes.Single(c => c.Mod.Id == "Strength1").Chance;
         Assert.InRange(hits / (double)n, expected * 0.9, expected * 1.1);
+    }
+
+    [Fact]
+    public void A_zero_weight_before_the_default_keeps_a_modifier_out()
+    {
+        var barred = Mod("Barred", 80, Poe2ModTable.Prefix, 1, "Barred", [("ring", 0), ("default", 100)]);
+        var table = new Poe2ModTable([barred]);
+        foreach (string[] tags in new[] { new[] { "ring", "default" }, ["default", "ring"] })
+        {
+            Assert.Equal(0, Poe2ModTable.Weight(barred, tags));
+            Assert.Empty(table.Candidates(tags, 80, null, []));
+        }
+        Assert.Equal([(barred, 100)], table.Candidates(["default"], 80, null, []));
+    }
+
+    sealed class Drawn(long value) : Random(0)
+    {
+        public long Asked;
+        public override long NextInt64(long maxValue) { Asked = maxValue; return value; }
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1_999_999_999, 0)]
+    [InlineData(2_000_000_000, 1)]
+    [InlineData(3_999_999_999, 1)]
+    [InlineData(4_000_000_000, 2)]
+    [InlineData(5_999_999_999, 2)]
+    public void Weights_over_the_signed_32_bit_range_keep_every_modifier(long draw, int picked)
+    {
+        Poe2ModTable.Mod[] mods = [.. Enumerable.Range(0, 3).Select(i => Mod("Big" + i, (ushort)(90 + i), Poe2ModTable.Prefix, 1, "Big" + i, [("default", 2_000_000_000)]))];
+        var random = new Drawn(draw);
+        var candidates = new Poe2ModTable(mods).Candidates(["default"], 80, null, []).ToList();
+        Assert.Equal(mods[picked], Poe2ModTable.Pick(candidates, random));
+        Assert.Equal(6_000_000_000, random.Asked);
+        Assert.All(new Poe2ModTable(mods).Chances(["default"], 80, null, []), c => Assert.Equal(1 / 3.0, c.Chance, 9));
+    }
+
+    [Fact]
+    public void A_blocked_family_comes_back_with_the_last_affix_that_blocks_it()
+    {
+        var second = Mod("FireDamageSuffixOnWeapon1", 42, Poe2ModTable.Suffix, 1, "FireSuffix", [("wand", 1), ("default", 0)], adds: ["no_cold_spell_mods"]);
+        var table = new Poe2ModTable([FireSpell, ColdSpell, second]);
+        var wand = Poe2ModTable.TagsOf(Wand);
+        ItemMod fire = Poe2ModTable.Rolled(FireSpell, new Random(1)), suffix = Poe2ModTable.Rolled(second, new Random(1));
+        bool Cold(params ItemMod[] have) => table.Candidates(wand, 80, null, have).Any(c => c.Mod.Hash == ColdSpell.Hash);
+        Assert.Equal([false, false, false, true], [Cold(fire, suffix), Cold(suffix), Cold(fire), Cold()]);
+        // The same through the orb that takes them off one after another.
+        var item = Of(Wand, ItemRarity.Rare, 80, fire, suffix);
+        for (int seed = 0; item.Mods.Count > 0; seed++)
+        {
+            item = Poe2Crafting.Apply(Poe2Crafting.OrbOfAnnulment, item, Wand, new Poe2Crafting.Context(table, new Random(seed)))!.Item;
+            Assert.Equal(item.Mods.Count == 0, Cold([.. item.Mods]));
+            Assert.Equal(new Poe2ModTable([FireSpell, ColdSpell, second]).Candidates(wand, 80, null, item.Mods).Select(c => c.Mod.Id), table.Candidates(wand, 80, null, item.Mods).Select(c => c.Mod.Id));
+        }
+    }
+
+    [Fact]
+    public void Equal_levels_have_their_own_tiers_and_a_barred_one_is_not_counted()
+    {
+        Poe2ModTable.Mod low = Mod("LifeA", 71, Poe2ModTable.Prefix, 30, "Tied", [("ring", 100), ("default", 0)], max: 10),
+            high = Mod("LifeB", 72, Poe2ModTable.Prefix, 30, "Tied", [("ring", 200), ("default", 0)], max: 20),
+            barred = Mod("LifeC", 73, Poe2ModTable.Prefix, 60, "Tied", [("ring", 0), ("default", 100)], max: 30);
+        var ring = Poe2ModTable.TagsOf(Ring);
+        foreach (Poe2ModTable.Mod[] rows in new[] { new[] { low, high, barred }, [barred, high, low] })
+        {
+            var table = new Poe2ModTable(rows);
+            Assert.Equal((2, 1), (table.TierOf(low, ring), table.TierOf(high, ring)));             // the better values first
+            Assert.Equal([("LifeA", 100), ("LifeB", 200)], table.Candidates(ring, 80, null, []).Select(c => (c.Mod.Id, c.Weight)).Order());
+            Assert.Equal((3, 2, 1), (table.TierOf(low, ["default", "ring2", "ring"]) + 1, table.TierOf(high, ring) + 1, table.TierOf(barred, ["default"])));
+        }
     }
 }

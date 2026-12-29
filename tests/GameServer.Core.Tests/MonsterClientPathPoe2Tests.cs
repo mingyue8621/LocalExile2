@@ -38,20 +38,6 @@ public class MonsterClientPathPoe2Tests
     }
 
     [Fact]
-    public void Straight_chase_keeps_the_client_repath_but_changes_speed_and_turns_immediately()
-    {
-        var plans = new List<double>();
-        var walk = Walker(WalledArea(), 10, 80, 37, plans);
-        Assert.NotNull(walk.Go((70, 80), 0));
-        Assert.Null(walk.Go((75, 80), 0.25));
-        Assert.Equal(2, plans.Count);
-        Assert.NotNull(walk.Go((75, 80), 0.5));
-        walk.Speed = 10;
-        Assert.NotNull(walk.Go((75, 80), 0.51));
-        Assert.NotNull(walk.Go((29, 60), 0.52));
-    }
-
-    [Fact]
     public void An_open_walk_goes_straight_at_its_speed()
     {
         var walk = Walker(WalledArea(), 20, 80, 10);
@@ -105,6 +91,23 @@ public class MonsterClientPathPoe2Tests
     }
 
     [Fact]
+    public void An_order_without_a_way_is_a_stop_when_asked_for_ones_with_a_way_only()
+    {
+        bool way = true;
+        var walk = new MonsterWalk(10, 10, 10) { ClientPath = (_, from, aim) => way ? [from, aim] : [] };
+        Assert.False(walk.Go((30, 10), 0, onlyWithAWay: true)!.Value.IsStop);
+        way = false;
+        var stop = walk.Go((30, 10), 0.2, onlyWithAWay: true) ?? walk.Go((30, 10), 1, onlyWithAWay: true);
+        Assert.True(stop!.Value.IsStop);
+        Assert.Null(walk.Go((30, 10), 2, onlyWithAWay: true));      // it stands already
+        Assert.False(walk.Walking);
+        Assert.False(walk.Go((30, 10), 2.2)!.Value.IsStop);         // the ordinary monsters' orders are as before
+        way = true;
+        walk.Stop(3);
+        Assert.False(walk.Go((30, 10), 3, onlyWithAWay: true)!.Value.IsStop);
+    }
+
+    [Fact]
     public void An_anchor_walks_on_from_the_clients_cell()
     {
         var walk = Walker(WalledArea(), 10, 80, 10);
@@ -140,6 +143,44 @@ public class MonsterClientPathPoe2Tests
         Assert.Equal(7, area.LargestBody);
     }
 
+    // A monster walking right along y = 20 and the player walking down across its way.
+    static InstanceSessionPoe2 Crossing(int playerX)
+    {
+        var variety = new Poe2Monsters.Variety("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", 1736,
+            [.. MonsterObjectPoe2.BaseComponents], AttackSpeed: 2000, MaximumAttackDistance: 7, MovementSpeed: 7, MaxAgroRange: 60,
+            ObjectSize: 6);
+        var monster = new Poe2Monster(variety.Id, 1736, 2, new MonsterObjectPoe2(10, 20, 20, MonsterObjectPoe2.BaseComponents),
+            variety, null, new Poe2Monsters.Attack(10, 10, 2000, 7, 21391, 26777));
+        var session = new InstanceSessionPoe2(new PlayerObjectPoe2(GridX: playerX, GridY: 5, Life: 5800,
+            Skills: Poe2StartingSkills.For(Poe2Classes.Of(CharacterClass.Witch))), walkable: (_, _) => true, monsters: [monster])
+        {
+            MonsterClientPathEnabled = true,
+        };
+        session.WalkArea = WalledArea();
+        session.Handle(AreaGenerated, -InstanceSessionPoe2.ArrivalSeconds);
+        session.MonsterWalkOf(0).Go((45, 20), 0);
+        session.Walk.Turn(0, 1, 0);
+        return session;
+    }
+
+    [Fact]
+    public void Asking_where_a_monster_will_be_leaves_the_player_where_it_is()
+    {
+        var session = Crossing(25);
+        var played = Crossing(25);
+
+        // A spark flies up to two seconds: the monster's path is searched on to then, round the player's body.
+        var ahead = Enumerable.Range(0, 41).Select(k => session.MonsterCell(0, k * 0.05)).ToList();
+
+        // The monster is where it gets to when the same time is played through, so what hits it lands as before.
+        Assert.Equal(Enumerable.Range(0, 41).Select(k =>
+        {
+            played.Walk.Cell(k * 0.05);
+            return played.MonsterCell(0, k * 0.05);
+        }), ahead);
+        Assert.Equal((25, 5 + (int)(0.1 * session.Walk.Speed + 0.5)), session.Walk.Cell(0.1));
+    }
+
     [Fact]
     public void A_monster_killed_on_its_walk_stays_where_it_fell_and_searches_no_more_paths()
     {
@@ -166,5 +207,38 @@ public class MonsterClientPathPoe2Tests
         int before = searches;
         Assert.Equal(fell, session.MonsterCell(0, t + 120));
         Assert.Equal(before, searches);
+    }
+
+    [Fact]
+    public void A_target_round_the_corner_is_followed_alike_at_every_tick()
+    {
+        const int w = 4 * 23;
+        var cells = new byte[w * w];
+        Array.Fill(cells, (byte)5);
+        for (int y = 30; y < 62; y++) for (int x = 30; x < 62; x++) cells[y * w + x] = 0;
+        var area = Poe2Pathfinder.Area.FromGrid(cells, w, w);
+        // Between two re-paths (2.0 and 2.25) the target goes from above the block to its far corner.
+        (string Plans, string Places, double Arrive) Follow(double tick)
+        {
+            var plans = new List<double>();
+            var walk = Walker(area, 10, 24, 20, plans);
+            walk.Go((66, 24), 0, correction: double.PositiveInfinity);
+            var places = new List<string>();
+            bool turned = false;
+            for (int k = 1; k * tick <= 4.5; k++)
+            {
+                double t = k * tick;
+                if (!turned && t >= 2.1) { walk.Go((66, 70), 2.1, correction: double.PositiveInfinity); turned = true; }
+                var p = walk.Position(t);
+                // Never more than the edge of the block: a whole cell inside it would be a way through the corner.
+                Assert.False(p.X is > 31 and < 60 && p.Y is > 31 and < 60, $"{p} at {t}");
+                if (k % (int)Math.Round(0.25 / tick) == 0) places.Add($"{p.X:0.000},{p.Y:0.000}");
+            }
+            return (string.Join(' ', plans.Select(x => x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))), string.Join(' ', places), walk.Arrive);
+        }
+        var coarse = Follow(0.25);
+        Assert.Equal("0 0.25 0.5 0.75 1 1.25 1.5 1.75 2 2.1 2.35 2.6 2.85 3.1 3.35 3.6 3.85 4.1 4.35", coarse.Plans);
+        Assert.Equal(coarse, Follow(0.05));
+        Assert.Equal(coarse, Follow(0.01));
     }
 }

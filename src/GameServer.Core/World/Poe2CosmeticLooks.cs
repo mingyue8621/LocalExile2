@@ -25,12 +25,9 @@ public sealed class Poe2CosmeticLooks
 {
     public const string DefaultPath = "data/poe2/mtx-looks.json";
 
-    /// <summary>Draw equipped cosmetics when a matching 1.0 looks table is installed. An explicit setting wins.</summary>
-    public static bool Enabled { get; set; } = ShouldDraw(Environment.GetEnvironmentVariable("Game_POE2_MTX_DRAW"),
-        Protocol.Poe2Build.Is100, File.Exists(DefaultPath));
-
-    public static bool ShouldDraw(string? setting, bool currentProfile, bool hasTable) =>
-        setting is null ? currentProfile && hasTable : setting == "1";
+    /// <summary>Whether worn cosmetics are drawn (env <c>Game_POE2_MTX_DRAW=1</c>; off by default: the model, the
+    /// character screen and the world show no cosmetic, as before wave 94).</summary>
+    public static bool Enabled { get; set; } = Environment.GetEnvironmentVariable("Game_POE2_MTX_DRAW") == "1";
 
     /// <summary>The visual slots only cosmetics fill (MicrotransactionSlot _7 values no Inventories row has).</summary>
     public static readonly IReadOnlySet<byte> CosmeticOnlySlots = new HashSet<byte> { 7, 18, 19, 20, 21, 22, 26 };
@@ -52,9 +49,10 @@ public sealed class Poe2CosmeticLooks
 
     /// <summary>One cosmetic's look (by its MtxTypes / MTXTypeGameSpecific HASH32): ItemVisualIdentity and
     /// ItemVisualEffect HASH16s (0 for none), the slot groups it fits, its stats (client keys = Stats row + 1) and,
-    /// for a pet, the pet's object type.</summary>
+    /// for a pet, the pet's object type. Unsupported: its models are still PoE1's, fitted to PoE1's bodies (mtx_looks.py): on a
+    /// PoE2 character they sit inside the body (Abyssal Lich Body Armour, live 2026-12-25), so they are not drawn.</summary>
     public sealed record Look(uint Hash, ushort Visual, ushort Effect, IReadOnlyList<int> Groups,
-        IReadOnlyList<(uint Key, int Value)> Stats, PetType? Pet = null);
+        IReadOnlyList<(uint Key, int Value)> Stats, PetType? Pet = null, bool Unsupported = false);
 
     readonly Dictionary<byte, Slot> _slots;
     readonly Dictionary<uint, Look> _looks;
@@ -75,6 +73,9 @@ public sealed class Poe2CosmeticLooks
 
     public Look? Of(uint hash) => _looks.GetValueOrDefault(hash);
 
+    /// <summary>The object types of the pets.</summary>
+    public IEnumerable<PetType> PetTypes => _looks.Values.Select(l => l.Pet).OfType<PetType>();
+
     static readonly Lazy<Poe2CosmeticLooks> Loaded = new(() => Load());
 
     /// <summary>The table in <see cref="DefaultPath"/>, loaded on first use.</summary>
@@ -83,7 +84,7 @@ public sealed class Poe2CosmeticLooks
     /// <summary>The look and slot of a worn cosmetic when it fits the slot (its groups name the slot's group, or it
     /// lists none), else null.</summary>
     public (Slot Slot, Look Look)? Worn(byte slot, uint hash) =>
-        SlotOf(slot) is { } s && Of(hash) is { } l && (l.Groups.Count == 0 || l.Groups.Contains(s.Group)) ? (s, l) : null;
+        SlotOf(slot) is { } s && Of(hash) is { Unsupported: false } l && (l.Groups.Count == 0 || l.Groups.Contains(s.Group)) ? (s, l) : null;
 
     /// <summary>
     /// The model's records dressed in the worn cosmetics (MicrotransactionSlot Id â†’ MtxTypes HASH32): a skin or
@@ -120,13 +121,13 @@ public sealed class Poe2CosmeticLooks
 
     /// <summary>The character screen's records (0x15 / 0x11 Data, <see cref="Protocol.Login.CharacterPreviewPoe2"/>, the
     /// same record as the model's) dressed in a saved character's worn cosmetics when <see cref="Enabled"/>; else as
-    /// they are. The account's ownership is not checked again: a pick is only saved for an owned cosmetic.</summary>
+    /// they are. Last, quivers and arrows go to the slots the client gives them (<see cref="Poe2QuiverLooks"/>). The account's ownership is not checked again: a pick is only saved for an owned cosmetic.</summary>
     public static IReadOnlyList<VisibleItem> DressPreview(IReadOnlyList<VisibleItem> preview, IEnumerable<Accounts.SavedCosmeticPoe2>? worn,
-        Poe2CosmeticLooks? table = null)
+        Poe2CosmeticLooks? table = null, Poe2QuiverLooks? quivers = null)
     {
-        if (table is null && !Enabled) return preview;
-        var pairs = (worn ?? []).Select(w => (w.Slot, w.Hash)).ToList();
-        return pairs.Count == 0 || preview.Count == 0 ? preview : (table ?? Current).Dress(preview, pairs);
+        var pairs = table is null && !Enabled ? [] : (worn ?? []).Select(w => (w.Slot, w.Hash)).ToList();
+        return (quivers ?? Poe2QuiverLooks.Current).Place(
+            pairs.Count == 0 || preview.Count == 0 ? preview : (table ?? Current).Dress(preview, pairs));
     }
 
     /// <summary>The cosmetic-only visual slots the worn cosmetics fill (what <see cref="Dress"/> adds a record for).</summary>
@@ -187,6 +188,6 @@ public sealed class Poe2CosmeticLooks
             (ushort)(l.TryGetProperty("effect", out var e) ? e.GetInt32() : 0),
             l.TryGetProperty("groups", out var gs) ? [.. gs.EnumerateArray().Select(x => x.GetInt32())] : [],
             l.TryGetProperty("stats", out var sts) ? [.. sts.EnumerateArray().Select(x => ((uint)x[0].GetInt32(), x[1].GetInt32()))] : [],
-            pet);
+            pet, l.TryGetProperty("unsupported", out var un) && un.ValueKind == JsonValueKind.True);
     }
 }

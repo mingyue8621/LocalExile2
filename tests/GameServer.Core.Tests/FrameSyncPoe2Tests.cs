@@ -61,6 +61,68 @@ public sealed class FrameSyncPoe2Tests
         Assert.Empty(clock.Flush(0.04, []));
     }
 
+    // An arrow's release sends nothing, but the client makes the arrow when it plays the frame with the clip's contact in it.
+    [Fact]
+    public void A_release_ends_the_frame_it_lies_in()
+    {
+        var clock = new Poe2FrameClock(0);
+        Assert.Equal([Length(12), End, Length(33)], clock.Mark(0.0112));
+        Assert.Equal(0.012, clock.WorldEnd, 9);
+        Assert.Empty(clock.Mark(0.0115));
+        // The beat's own end covers the rest: the client's world stays with the server's clock.
+        Assert.Equal([Length(21), End, Length(33)], clock.End(0.033));
+        Assert.Equal(0.033, clock.WorldEnd, 9);
+    }
+
+    // What else travels in the frame that ends at a release (Game_POE2_RELEASE_FRAMES): nothing. The Gateway sends every other message in a
+    // batch that ends a frame of its own (the beat's tick, an answer, due work with messages). And a walk held at that moment stays as it
+    // is: the session is only asked, the walk has the same place and says the same, and the client is given the same time, cut in two.
+    // How the client's own walk takes the shorter frames is for the lab to compare.
+    [Fact]
+    public void A_frame_that_ends_at_a_release_holds_nothing_else_and_leaves_a_held_walk_as_it_is()
+    {
+        static byte[] Walk(int dx, int dy)
+        {
+            var move = new GameServer.Core.Protocol.Login.LoginWriter().U16(InstanceMovementPoe2.DirectionMoveId).U8(0);
+            foreach (int value in new[] { dx, dy, 0, 0 }) GameServer.Core.Protocol.Instance.InstanceProtocol.CompactInt(move, value);
+            return move.U8(0).ToArray();
+        }
+        static (List<byte[]> Marks, List<byte[]> Said, List<(int X, int Y)> Way, double World) Play(bool marked)
+        {
+            var s = Caster().Session;
+            var clock = new Poe2FrameClock(0);
+            List<byte[]> marks = [], said = [];
+            List<(int, int)> way = [];
+            said.AddRange(s.Handle(Walk(180, 0), 0.01));
+            said.AddRange(s.Handle(Press(Spark, 400, 200), 0.02));
+            said.AddRange(s.Handle(LetGo, 0.03));
+            for (int beat = 1; beat <= 60; beat++)
+            {
+                double end = beat * 0.033;
+                while (s.PlayerDueAt(end - 0.033) is { } at && at < end)
+                {
+                    bool releases = s.ReleasesBy(at);
+                    var sent = s.DueTick(at);
+                    said.AddRange(sent);
+                    if (marked && releases && sent.Count == 0) marks.AddRange(clock.Mark(at));
+                    if (!releases) break;
+                }
+                said.AddRange(s.Tick(end));
+                clock.End(end);
+                way.Add(s.Walk.Cell(end));
+            }
+            return (marks, said, way, clock.WorldEnd);
+        }
+        var (plain, cut) = (Play(false), Play(true));
+        Assert.Empty(plain.Marks);
+        Assert.NotEmpty(cut.Marks);
+        Assert.All(cut.Marks, m => Assert.True((m[0] << 8 | m[1]) is InstanceProtocolPoe2.FrameEndId or InstanceProtocolPoe2.FrameLengthId));
+        Assert.True(plain.Way.Distinct().Count() > 5, "nobody walked");
+        Assert.Equal(plain.Way, cut.Way);
+        Assert.Equal(plain.Said, cut.Said);
+        Assert.Equal(plain.World, cut.World, 9);
+    }
+
     [Fact]
     public void A_stall_longer_than_a_frame_can_say_is_sent_over_the_next_frames()
     {
@@ -75,7 +137,7 @@ public sealed class FrameSyncPoe2Tests
     static readonly byte[] AreaGenerated = Convert.FromHexString("009A003533F5D53A64F181");
     static readonly byte[] LetGo = Convert.FromHexString("01AC00");
     const string Witch = "Metadata/Characters/Int/IntFour";
-    const uint Spark = InstanceGemsPoe2.FirstGemSkillId;
+    static readonly uint Spark = InstanceGemsPoe2.FirstGemSkillId;
     const double SparkRelease = 0.386 * 0.7 / 0.75;   // Spark's contact at 386 ms of its 750 ms clip, asked for 0.7 s
 
     static readonly string Clips = $$"""
@@ -130,6 +192,8 @@ public sealed class FrameSyncPoe2Tests
         // The use scheduled the release: due at the cast's start + contact, not at the next 33 ms beat.
         Assert.Equal(0.01 + SparkRelease, s.PlayerDueAt(0.02)!.Value, 9);
         Assert.Empty(s.DueTick(0.2));
+        Assert.False(s.ReleasesBy(0.2));
+        Assert.True(s.ReleasesBy(0.01 + SparkRelease));
         Assert.Empty(releases);
         s.DueTick(0.01 + SparkRelease);
         Assert.Equal([0.01 + SparkRelease], releases);
@@ -186,5 +250,67 @@ public sealed class FrameSyncPoe2Tests
         Assert.Equal(0.7, s.PlayerDueAt(0.66)!.Value, 6);
         Assert.Equal(1, Starts(s.DueTick(0.7)));
         Assert.Null(s.QueuedSkillId);
+    }
+
+    // What the client's world covers: each frame end is as long as the length set last (+0x124).
+    static long Covered(IEnumerable<byte[]> sent, ref byte length)
+    {
+        long ms = 0;
+        foreach (var m in sent)
+            if (m.AsSpan().SequenceEqual(End)) ms += length;
+            else if (Enumerable.Range(1, 255).FirstOrDefault(n => m.AsSpan().SequenceEqual(Length((byte)n))) is > 0 and var set) length = (byte)set;
+        return ms;
+    }
+
+    [Fact]
+    public void Two_stalls_with_a_frame_between_them_are_paid_back_whole_and_only_once()
+    {
+        var clock = new Poe2FrameClock(0);
+        byte length = InstanceSessionPoe2.FrameMs;
+        long covered = 0;
+        void Beat(int ms, long owed)
+        {
+            covered += Covered(clock.End(ms / 1000.0), ref length);
+            Assert.Equal(ms - owed, covered);
+            Assert.Equal(covered / 1000.0, clock.WorldEnd, 9);
+        }
+        Beat(33, 0);
+        Beat(633, 345);                     // a stall of 600 ms: 255 at once
+        Beat(666, 123);                     // the ordinary frame pays 255 more of the 378
+        Beat(1466, 668);                    // a second stall, of 800 ms, on top of what is owed
+        Beat(1499, 446);
+        Beat(1532, 224);
+        Beat(1565, 2);
+        for (int i = 1; i <= 30; i++) Beat(1565 + 33 * i, 0);
+        Assert.Equal(InstanceSessionPoe2.FrameMs, clock.Setting);
+    }
+
+    [Fact]
+    public void Two_releases_due_inside_a_stall_run_once_each_in_the_order_of_a_steady_clock()
+    {
+        List<string> Play(bool stalled)
+        {
+            var (s, _) = Caster();
+            var ran = new List<string>();
+            s.OverrideSkill("SparkPlayer", new SkillBehaviourPoe2((session, cast) =>
+            {
+                session.Schedule(cast.Start + 0.25, _ => { ran.Add("second"); return []; });
+                session.Schedule(cast.Start + 0.10, _ => { ran.Add("first"); return []; });
+                return [];
+            }));
+            s.Handle(Press(Spark, 10, 0), 0);
+            s.Handle(LetGo, 0.01);
+            if (!stalled) for (double t = 0.033; t < 1; t += 0.033) { s.DueTick(t); s.Tick(t); }
+            s.DueTick(1);
+            s.Tick(1);
+            int before = ran.Count;
+            s.DueTick(1.033);
+            s.Tick(1.033);
+            Assert.Equal(before, ran.Count);
+            Assert.Null(s.PlayerDueAt(1.04));
+            return ran;
+        }
+        Assert.Equal(["first", "second"], Play(false));
+        Assert.Equal(["first", "second"], Play(true));
     }
 }

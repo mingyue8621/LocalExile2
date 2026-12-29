@@ -1,6 +1,8 @@
+using GameServer.Core.World;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace GameServer.Data.Terrain;
 
@@ -44,7 +46,9 @@ public static class TerrainText
                 continue;
             }
             int start = i;
-            while (i < line.Length && !char.IsWhiteSpace(line[i])) i++;
+            // A number ends at a quote too, as the client's stream reads it: 14 lines have the name right behind the weight
+            // (1"Metadata/…/AbyssEdge_St_06.tdt" of G5_5's tiles.tst).
+            while (i < line.Length && !char.IsWhiteSpace(line[i]) && !(line[i] == '"' && new Token(line[start..i], false).IsNumber)) i++;
             tokens.Add(new Token(line[start..i], false));
         }
         return tokens;
@@ -69,7 +73,9 @@ public static class TerrainText
         return map;
     }
 
-    /// <summary>A path written in a terrain file: absolute ("Metadata/…", "Art/…") or relative to the referencing file's folder.</summary>
+    /// <summary>A path written in a terrain file: absolute ("Metadata/…", "Art/…") or relative to the referencing file's folder.
+    /// A doubled slash stays in the name (G4_2_2's tiles.tst: "…/Shipwrecks//OceanLedge_ShipwreckBypass_CvCv_01.tdt"): the client's
+    /// tile hash is over the name as written, and only its file lookup joins the slashes (<see cref="GameServer.Data.Ggpk.GameIndex.Normal"/>).</summary>
     public static string Resolve(string referencingFile, string path)
     {
         path = path.Replace('\\', '/');
@@ -154,10 +160,15 @@ public sealed record RoomSlot(int Column, int Row, TileKey Key);
 public sealed record NamedPoint(float X, float Y, float Angle, string Name, int Section = 0);
 /// <summary>A doodad or server object of a room: cell, model, object type, angle (radians, as the client's placed doodads
 /// report it), scale (The Twilight Strand's force wall has 2.7), the flip flag (runtime +0x1c), the fixed height
-/// (+0x10, null without one) and the value of the line's <c>transition="…"</c> (an area transition's destination,
-/// <see cref="Generation.Poe2Teleports"/>; null without one).</summary>
+/// (+0x10, null without one) and the value of the line's <c>transition="…"</c> option (PoE2: which graph description it
+/// serves, Generation.Poe2Transitions, and an area transition's destination, <see cref="Generation.Poe2Teleports"/>; null
+/// without one).</summary>
 public sealed record RoomDoodad(float X, float Y, string Model, string Type, float Angle = 0, float Scale = 1, bool Flip = false,
-    float? FixedHeight = null, string? Transition = null);
+    float? FixedHeight = null, string? Transition = null)
+{
+    /// <summary>The line's lean, size and mirroring (its quaternion, scale and flip), or null for none.</summary>
+    public Poe2Pose? Pose { get; init; }
+}
 
 /// <summary>A room (.arm): string dictionary, tag, size (from its own key line), named points (room cells), the tile
 /// slot grid (one row per line; k = tile key at its top-left slot, n = covered/none, s, f N) and doodads.</summary>
@@ -172,7 +183,8 @@ public sealed record RoomFile(int Version, IReadOnlyList<string> Dictionary, str
 
     public static RoomFile Parse(string text)
     {
-        var lines = TerrainText.Lines(text).Select(TerrainText.Tokenize).ToArray();
+        var raw = TerrainText.Lines(text).ToArray();
+        var lines = raw.Select(TerrainText.Tokenize).ToArray();
         int at = 0, version = 0;
         string? problem = null;
         while (at < lines.Length && lines[at].Count == 0) at++;
@@ -247,7 +259,12 @@ public sealed record RoomFile(int Version, IReadOnlyList<string> Dictionary, str
             int i = 2;
             if (version >= 34 && t[i++].Int != 0) i += 2;
             float angle = t[i++].Float;
-            if (version >= 17) i += 4;
+            System.Numerics.Quaternion? rotation = null;
+            if (version >= 17)
+            {
+                if (i + 3 < t.Count) rotation = new(t[i].Float, t[i + 1].Float, t[i + 2].Float, t[i + 3].Float);
+                i += 4;
+            }
             bool flip = t[i++].Int != 0;
             if (version > 24) i++;
             float? height = t[i++].Int != 0 ? t[i++].Float : null;
@@ -257,14 +274,14 @@ public sealed record RoomFile(int Version, IReadOnlyList<string> Dictionary, str
                 problem ??= $"doodad line {k + 1}: {q} fields before the model, expected {i}";
                 continue;
             }
-            string? transition = t.Skip(q + 2).Where(x => !x.Quoted && x.Text.StartsWith(TransitionKey, StringComparison.Ordinal))
-                .Select(x => x.Text[TransitionKey.Length..].TrimEnd('"')).FirstOrDefault();
-            doodads.Add(new RoomDoodad(t[0].Float, t[1].Float, t[q].Text, t[q + 1].Text, angle, scale, flip, height, transition));
+            string? transition = TransitionOption.Match(raw[k]) is { Success: true } option ? option.Groups[1].Value : null;
+            doodads.Add(new RoomDoodad(t[0].Float, t[1].Float, t[q].Text, t[q + 1].Text, angle, scale, flip, height, transition)
+                { Pose = Poe2Pose.Of(angle, rotation, scale, flip) });
         }
         return new RoomFile(version, dict, tag, roomKey, points, slots ?? [], doodads, problem);
     }
 
-    private const string TransitionKey = "transition=\"";
+    private static readonly Regex TransitionOption = new(@"\stransition=""([^""]+)""", RegexOptions.CultureInvariant);
 
     private static bool IsSlotToken(string s) => s is "k" or "n" or "s" or "f" or "o";
 

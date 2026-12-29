@@ -13,14 +13,28 @@ namespace GameServer.Core.Protocol.Instance;
 /// <param name="InAreaTarget">For an in-area transition (Ogham Manor's stairs, wave 86): the cell of its partner
 /// transition in the same area, where taking it puts the player (S→C 0x1dd) instead of changing area. Its
 /// <paramref name="DestinationHash16"/> is then the area's own. Null for an exit to another area.</param>
+/// <param name="OpenFlag">The quest flag it opens with (its type's serialisation_start_flag or per-player state): not in the
+/// world until the character has it. Null: always there.</param>
+/// <param name="Way">What its room line serves ("entrance1", "entrance2disabled"; World.Poe2Areas.PlacedObject.Way); null: unknown.</param>
+/// <param name="OpenedBy">The object type whose use, or the monster variety whose death, opens it in the instance
+/// (World.Poe2ScriptedWays).</param>
 public sealed record AreaTransitionObjectPoe2(int GridX, int GridY, ushort DestinationHash16, int? Index = null, float Rotation = 0,
-    string? Model = null, (int X, int Y)? InAreaTarget = null)
+    string? Model = null, (int X, int Y)? InAreaTarget = null, string? OpenFlag = null, string? Way = null,
+    string? OpenedBy = null)
 {
+    /// <summary>Whether it is there for a character with these quest flags, after these openers of the instance.</summary>
+    public bool Open(IReadOnlySet<string> questFlags, IReadOnlySet<string>? openers = null) =>
+        (OpenFlag is null || questFlags.Contains(OpenFlag)) && (OpenedBy is null || openers?.Contains(OpenedBy) == true);
+
     public const string MetadataPath = "Metadata/MiscellaneousObjects/AreaTransition";
-    public string? GuardedBy { get; init; }
 
     /// <summary>The ride of an in-area transition with an object type of its own (Ogham Manor's lift), or null.</summary>
     public InAreaLiftPoe2? Lift { get; init; }
+
+    /// <summary>Its level line's height, lean, size and mirroring (<see cref="PositionedPoe2"/>), or null for none.</summary>
+    public float? Height { get; init; }
+    /// <inheritdoc cref="Height"/>
+    public World.Poe2Pose? Pose { get; init; }
 
     /// <summary>The path whose hash the 0x2f7 names.</summary>
     public string TypePath => Lift?.TypePath ?? MetadataPath;
@@ -32,7 +46,7 @@ public sealed record AreaTransitionObjectPoe2(int GridX, int GridY, ushort Desti
         // (0x141e73d70, PoE1's separate 0x1a9); without it the exit is neither drawn, targetable nor on the map.
         w.U8(0x02);
         w.U8(0);            // base data entry count
-        w.I32(GridX).I32(GridY).F32(Rotation).U16(0).U8(0).U8(0).U8(0);   // Positioned
+        PositionedPoe2.Write(w, GridX, GridY, Rotation, Height, Pose);
         if (Model is null) w.U8(0); else w.U8(1).WStr32(Model);          // Animated: bit0 + .ao path
         if (Lift is { } lift) lift.WriteTransition(w, DestinationHash16);
         else w.U8(0).U8(2).U16(DestinationHash16);                       // AreaTransition: state, HASH16 variant

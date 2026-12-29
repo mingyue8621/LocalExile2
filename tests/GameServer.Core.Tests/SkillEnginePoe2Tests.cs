@@ -13,7 +13,7 @@ public class SkillEnginePoe2Tests
 {
     static readonly byte[] AreaGenerated = Convert.FromHexString("009A003533F5D53A64F181");
     static readonly IReadOnlyList<GrantedSkillPoe2> WitchSkills = Poe2StartingSkills.For(Poe2Classes.Of(CharacterClass.Witch));
-    const uint SparkId = InstanceGemsPoe2.FirstGemSkillId;
+    static readonly uint SparkId = InstanceGemsPoe2.FirstGemSkillId;
     const uint Player = InstanceSessionPoe2.DefaultPlayerId;
 
     // A Spark-like gem: 700 ms cast, 5 mana, 30 lightning damage, 4 projectiles; and a support gem whose behaviour the
@@ -174,7 +174,7 @@ public class SkillEnginePoe2Tests
 
         var sent = session.Handle(UseAt(SparkId, 10, 0), 0);
         var add = Assert.Single(sent, m => Convert.ToHexString(m, 0, 2) == "01EB");
-        Assert.Equal(InstanceBuffsPoe2.AddBuff(zombie, 1, 1, Player, 0, seconds: 2, skillId: GameServer.Core.Protocol.Poe2Build.Is100 ? 0x86000000u : SparkId, values: [-30], extra: 0), add);
+        Assert.Equal(InstanceBuffsPoe2.AddBuff(zombie, 1, 1, Player, 0, seconds: 2, skillId: SparkId, values: [-30], extra: 0), add);
         Assert.Equal(["chilled"], session.BuffsOn(zombie));
 
         Assert.DoesNotContain("01EC", Ids(session.Tick(1.9)));

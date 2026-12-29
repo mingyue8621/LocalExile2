@@ -124,6 +124,25 @@ public class Poe2CampaignTests
     }
 
     [Fact]
+    public void The_quest_flags_that_raise_an_areas_level_are_read_from_a_1_0_row()
+    {
+        var dat = new Dat(0x2e0);
+        var r = dat.Row();
+        dat.String(r, 0, "G2_4_1");
+        dat.String(r, 8, "Keth");
+        BinaryPrimitives.WriteInt32LittleEndian(r.AsSpan(0x26), 21);
+        dat.List(r, 0x60, 16, 0);
+        dat.List(r, 0x272, 16, 1, 0);
+        dat.List(r, 0x4c, 16, 1);
+
+        var (areas, _) = Poe2Campaign.Load(path => path.Contains("WorldAreas") ? dat.ToArray() : path.Contains("QuestFlags") ? QuestFlags() : null);
+
+        Assert.Equal(["CaravanToTraitorsPassage", "Visited-G1_2"], Assert.Single(areas).LevelFlags!);
+        Assert.Equal(22, areas[0].AtLevel(["Visited-G1_2"]).Level);
+        Assert.Equal([areas[0].LevelFlags![0]], areas[0].RequiredFlags!);
+    }
+
+    [Fact]
     public void Later_campaign_areas_leave_out_act_one_world_maps_and_areas_without_topologies()
     {
         var areas = Poe2Campaign.LaterActs(Poe2Campaign.WorldAreas(WorldAreas()));
@@ -132,6 +151,21 @@ public class Poe2CampaignTests
         var town = areas[1];
         Assert.Equal(((ushort)0x6a61, (byte)22, true, 2), (town.Hash, town.Level, town.Town, town.Act));
         Assert.Equal(["G2_1", "G2_2", "G2_1", "G2_2"], town.Connections);
+    }
+
+    /// <summary>The way to the Well of Souls is served with the campaign; the league's other areas are not.</summary>
+    [Fact]
+    public void The_way_to_the_Well_of_Souls_belongs_to_the_later_campaign()
+    {
+        var dat = new Dat(0x130);
+        foreach (string id in new[] { "Abyss_Intro", "Abyss_Hub", "Abyss_Hub2", "Abyss_Other", "MapAbyss_Hub" })
+        {
+            var r = dat.Row();
+            dat.String(r, 0, id);
+            dat.String(r, 8, id);
+            dat.List(r, 0x60, 16, 0);
+        }
+        Assert.Equal(["Abyss_Intro", "Abyss_Hub"], Poe2Campaign.LaterActs(Poe2Campaign.WorldAreas(dat.ToArray())).Select(a => a.Id));
     }
 
     [Fact]
@@ -156,5 +190,58 @@ public class Poe2CampaignTests
 
         Assert.Empty(areas);
         Assert.Null(caravan);
+    }
+
+    [Fact]
+    public void Hideouts_and_map_areas_with_topologies_are_left_out()
+    {
+        Poe2Campaign.AreaRow Row(string id, bool map, bool hideout) => Poe2Campaign.WorldAreas(WorldAreas())[3] with { Id = id, IsMapArea = map, IsHideout = hideout };
+        var row = Row("G2_2", false, false);
+        var served = Assert.Single(Poe2Campaign.LaterActs([Row("G2_7", false, true), row, Row("G2_8", true, false), Row("G2_9", true, true)]));
+        Assert.Equal((row.Id, row.Hash, row.IsTown, row.Act), (served.Id, served.Hash, served.Town, served.Act));
+        Assert.Equal(row.Connections, served.Connections);
+
+        var dat = new Dat(0x130);                                              // and as the table's own bytes
+        foreach (int flag in new[] { 0, 0xdc, 0x12a })
+        {
+            var r = dat.Row();
+            dat.String(r, 0, $"G2_{flag}");
+            dat.String(r, 8, "x");
+            BinaryPrimitives.WriteInt32LittleEndian(r.AsSpan(0x10), 2);
+            dat.List(r, 0x16, 8);
+            dat.List(r, 0x60, 16, 0);
+            if (flag > 0) r[flag] = 1;
+        }
+        var rows = Poe2Campaign.WorldAreas(dat.ToArray());
+        Assert.Equal(2, rows.Count(a => a.IsHideout ^ a.IsMapArea));
+        Assert.Equal(["G2_0"], Poe2Campaign.LaterActs(rows).Select(a => a.Id));
+    }
+
+    [Fact]
+    public void An_areas_level_is_kept_between_1_and_255_and_the_rest_as_it_is()
+    {
+        var row = Poe2Campaign.WorldAreas(WorldAreas())[3];
+        int[] levels = [0, 1, 255, 256];
+        var areas = Poe2Campaign.LaterActs(levels.Select((l, i) => row with { Id = $"G2_{i}", Level = l, Hash = (ushort)(100 + i), Act = 2 + i, Connections = [$"b{i}", $"a{i}"] }));
+        Assert.Equal([1, 1, 255, 255], areas.Select(a => (int)a.Level));
+        Assert.Equal([100, 101, 102, 103], areas.Select(a => (int)a.Hash));
+        Assert.Equal([2, 3, 4, 5], areas.Select(a => a.Act));
+        Assert.Equal(["b0 a0", "b1 a1", "b2 a2", "b3 a3"], areas.Select(a => string.Join(' ', a.Connections)));
+    }
+
+    [Fact]
+    public void A_stop_without_an_area_keeps_the_later_stops_numbers()
+    {
+        var dat = new Dat(0xa8);
+        foreach (var (area, flag) in new (int?, int?)[] { (1, 0), (null, 1), (3, 1) })
+        {
+            var r = dat.Row();
+            Dat.Ref(r, 0, area);
+            Dat.Ref(r, 0x28, flag);
+            dat.List(r, 0x68, 16);
+        }
+        var caravan = Poe2Campaign.Load(path => path.Contains("CaravanStops") ? dat.ToArray() : Read(path)).Caravan!;
+        Assert.Equal([(0, "G2_1", "Visited-G1_2"), (2, "G2_2", "CaravanToTraitorsPassage")], caravan.Stops.Select(s => (s.Index, s.Area, s.QuestFlag)));
+        Assert.Equal(2, caravan.Serving("G2_2")!.Index);
     }
 }

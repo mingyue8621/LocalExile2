@@ -1,3 +1,4 @@
+using GameServer.Core.Protocol;
 using GameServer.Core.Accounts;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Core.World;
@@ -80,6 +81,7 @@ public class DropHeldPoe2Tests
     [InlineData("036200000111")]         // live 17:08:09
     public void The_shop_event_log_is_framed_by_its_count_and_answered_with_nothing(string hex)
     {
+        if (Poe2Build.Is100) return;     // live bytes of 0.5.5f; 1.0 has another layout (ClientLayoutsPoe2Tests)
         var messages = SplitWire(hex + "01FF0001", out _);
 
         Assert.Equal(2, messages.Count);
@@ -135,6 +137,25 @@ public class DropHeldPoe2Tests
     }
 
     [Fact]
+    public void An_item_thrown_where_one_lies_goes_to_a_free_cell_and_both_are_picked_up()
+    {
+        var session = Holding(Wisdom, 5);
+        uint first = session.LayDown(Poe2Items.Create(Wisdom, 3), 200, 200);
+        session.Handle(Drop, 1);
+        var (id, ground) = session.GroundItems.Single(g => g.Key != first);
+        Assert.NotEqual((200, 200), (ground.GridX, ground.GridY));
+        Assert.InRange(Math.Abs(ground.GridX - 200) + Math.Abs(ground.GridY - 200), 1, 10);
+        double now = 2;
+        foreach (uint item in new[] { id, first })
+        {
+            session.Handle(Convert.FromHexString("01A5" + "00" + "2000C266" + "0400" + "FF" + "08" + item.ToString("X8") + "000000C8" + "000000C8"), now);
+            session.Tick(now += 0.5);
+        }
+        Assert.Empty(session.GroundItems);
+        Assert.Equal(8, session.MainInventory.Sum(e => e.Item.StackSize));
+    }
+
+    [Fact]
     public void A_drop_in_a_town_is_refused_and_the_item_stays_held()
     {
         var town = new Poe2Areas.Area("G1_town", 0x1234, 15, [], Town: true);
@@ -169,5 +190,32 @@ public class DropHeldPoe2Tests
 
         Assert.Empty(session.Handle(Command(Poe2ClientMessages.DestroyCursorItemCommand), 1));
         Assert.Equal(Relic.Hash, session.Held!.Item.TypeHash);
+    }
+
+    [Fact]
+    public void A_split_stack_dropped_and_taken_back_keeps_the_total()
+    {
+        var saved = new List<IReadOnlyList<SavedItem>>();
+        var session = InWorld([new SavedItem(Main, 3, 2, Wisdom.Hash, 30)], saved);
+        int Bag() => session.MainInventory.Sum(e => (int)e.Item.StackSize);
+        int Ground() => session.GroundItems.Values.Sum(g => (int)g.Item.StackSize);
+        session.Handle(Convert.FromHexString($"009900{Main:X8}{session.MainInventory.Single().Id:X8}{12:X8}000000"), 0);
+        Assert.Equal((18, 12, 0), (Bag(), (int)session.Held!.Item.StackSize, Ground()));
+        session.Handle(Drop, 1);
+        Assert.Equal((18, 12), (Bag(), Ground()));
+        Assert.Null(session.Held);
+        uint id = session.GroundItems.Single().Key;
+        var use = Convert.FromHexString("01A5" + "00" + "2000C266" + "0400" + "FF" + "08" + id.ToString("X8") + "000000C8" + "000000C8");
+        for (int again = 0; again < 2; again++)
+        {
+            session.Handle(use, 2 + again);
+            session.Tick(2.5 + again);
+            Assert.Equal((30, 0), (Bag(), Ground()));
+        }
+        session = InWorld(saved[^1]);
+        session.Handle(use, 1);
+        session.Tick(2);
+        Assert.Equal((30, 0), (Bag(), Ground()));
+        Assert.Null(session.Held);
     }
 }

@@ -26,13 +26,25 @@ public class Act1QuestsPoe2Tests
     {
         var fresh = new Character(Guid.NewGuid(), Guid.NewGuid(), "Exile", CharacterClass.Warrior,
             1, "Standard", AccountService.StartingArea, default, default);
-        Assert.Equal(0x0f14, Poe2Areas.LoginArea(fresh));
-        Assert.Equal(0x0f14, Poe2Areas.LoginArea(fresh with { Level = 2, QuestFlags = ["Visited-G1_1", "MillerSeen"] }));
-        Assert.Equal(0x3f70, Poe2Areas.LoginArea(fresh with { QuestFlags = ["MillerDefeated"] }));
-        Assert.Equal(0x3f70, Poe2Areas.LoginArea(fresh with { QuestFlags = ["Visited-G1_town"] }));
-        Assert.Equal(0x3f70, Poe2Areas.LoginArea(fresh with { LastTown = "G1_town" }));
-        Assert.Equal(0x3f70, Poe2Areas.LoginArea(fresh with { Waypoints = ["G1_town"] }));
-        Assert.Equal(0x3f70, Poe2Areas.LoginArea(null));
+        Assert.Equal(((ushort)0x0f14, 0u), Poe2Areas.LoginArea(fresh));
+        Assert.Equal(((ushort)0x0f14, 0u), Poe2Areas.LoginArea(fresh with { Level = 2, QuestFlags = ["Visited-G1_1", "MillerSeen"] }));
+        Assert.Equal(((ushort)0x3f70, 0u), Poe2Areas.LoginArea(fresh with { QuestFlags = ["MillerDefeated"] }));
+        Assert.Equal(((ushort)0x3f70, 0u), Poe2Areas.LoginArea(fresh with { QuestFlags = ["Visited-G1_town"] }));
+        Assert.Equal(((ushort)0x3f70, 0u), Poe2Areas.LoginArea(fresh with { LastTown = "G1_town" }));
+        Assert.Equal(((ushort)0x3f70, 0u), Poe2Areas.LoginArea(fresh with { Waypoints = ["G1_town"] }));
+        Assert.Equal(((ushort)0x3f70, 0u), Poe2Areas.LoginArea(null));
+    }
+
+    [Theory]
+    [InlineData((ushort)0xfed3, 3117172586u)]
+    [InlineData((ushort)0x0f14, 1u)]
+    [InlineData((ushort)0x1234, 7u)]   // a later act's: only the Gateway knows those
+    public void Campaign_login_returns_to_the_area_left_with_its_seed(ushort hash, uint seed)
+    {
+        var left = new Character(Guid.NewGuid(), Guid.NewGuid(), "Exile", CharacterClass.Warrior, 1, "Standard",
+            AccountService.StartingArea, default, default) { QuestFlags = ["MillerDefeated"], Poe2LastArea = new(hash, seed) };
+
+        Assert.Equal((hash, seed), Poe2Areas.LoginArea(left));
     }
 
     [Fact]
@@ -59,7 +71,7 @@ public class Act1QuestsPoe2Tests
             exits: [new(220, 200, 0x3f70)], questFlags: defeated ? ["MillerDefeated"] : []) { RequireMiller = true };
         session.Handle(AreaGenerated, 0);
         session.Tick(0);
-        session.Handle(Convert.FromHexString("00630080B400000000"), 0);
+        session.Handle(Convert.FromHexString($"{InstanceSkillsPoe2.UseSkillId:X4}002000C2660408FF08{session.ExitId(0):X8}000000DC000000C8"), 0);
         session.Tick(2);
         Assert.Equal(defeated, session.LeavingTo == 0x3f70);
         Assert.Equal(defeated, session.QuestFlags.Contains("MillerDefeated"));
@@ -200,7 +212,7 @@ public class Act1QuestsPoe2Tests
     [Fact]
     public void Treacherous_grounds_reward_is_the_tiered_uncut_support_gem_and_100_gold()
     {
-        var session = Session(["MudBurrowerQuestCompleted"], RenlyType);
+        var session = Session(["MudBurrowerQuestCompleted", "Met-Renly"], RenlyType);
         Open(session, 0x1001);
         uint gold = session.Gold;
 
@@ -218,7 +230,7 @@ public class Act1QuestsPoe2Tests
     [Fact]
     public void An_offer_of_several_items_gives_the_first_and_closes()
     {
-        var session = Session([], RenlyType);
+        var session = Session(["Met-Renly"], RenlyType);
         Open(session, 0x1001);
 
         session.Handle(Option(17), 2);
@@ -254,23 +266,22 @@ public class Act1QuestsPoe2Tests
 
     static readonly uint Main = InstanceInventoriesPoe2.InventoryId(0);
 
+    // Act 1 alone is served here; LaterActsPoe2Tests has the travel.
     [Fact]
-    public void The_hooded_ones_travel_east_activates_the_vastiri_waypoint_and_travels_only_when_switched_on()
+    public void The_hooded_ones_travel_east_only_activates_the_vastiri_waypoint_while_act_two_is_not_served()
     {
-        var off = Session(["HoodedOneEndOfActGossipSeen"], HoodedType);
-        Open(off, 0x1001);
-        var sent = off.Handle(Option(8), 2);
-        Assert.Contains("G2_1", off.Waypoints);
+        var session = Session(["HoodedOneEndOfActGossipSeen"], HoodedType);
+        Open(session, 0x1001);
+        var sent = session.Handle(Option(8), 2);
+        Assert.Contains("G2_1", session.Waypoints);
         Assert.Contains(sent, m => m[1] == 0x5a);
-        Assert.Null(off.LeavingTo);
+        Assert.DoesNotContain(InstanceProtocolPoe2.ChangeArea(0xf9cf), sent);
+        Assert.Null(session.LeavingTo);
+        Assert.Contains("G2_1 is not served", session.TravelRefused);
 
-        var on = Session(["HoodedOneEndOfActGossipSeen"], HoodedType);
-        on.QuestTravel = true;
-        Open(on, 0x1001);
-        var travel = on.Handle(Option(8), 2);
-        Assert.Equal((ushort)0xf9cf, on.LeavingTo);
-        Assert.True(on.LeavingAtWaypoint);
-        Assert.Contains(InstanceProtocolPoe2.ChangeArea(0xf9cf), travel);
+        // Nor does its lit pin on the World panel.
+        Assert.Empty(session.Handle(Convert.FromHexString("005B" + "00" + "F9CF" + "00001002" + "00"), 3));
+        Assert.Null(session.LeavingTo);
     }
 
     [Fact]
@@ -299,6 +310,7 @@ public class Act1QuestsPoe2Tests
         Assert.Equal("HoodedMentorInjured", Poe2QuestTriggers.ForcedNpc("triggerer.ForceInteractWithNPC( globals.hooded_one_injured );"));
         Assert.Equal(["MudBurrowerQuestSeenMudBurrower"], Poe2QuestTriggers.SeenFor(["MudBurrowerQuestDefeatedMudBurrower"]));
         Assert.Empty(Poe2QuestTriggers.SeenFor(["NoSuchFlag"]));
+        Assert.Equal(["BitterGuyTransformationConversationHad"], Poe2QuestTriggers.SeenFor(["BitterGuyDestroyed"]));   // "End Lachlann's Suffering"
     }
 
     [Fact]
@@ -310,7 +322,10 @@ public class Act1QuestsPoe2Tests
             File.WriteAllText(path, """
                 {"flags":["seen","done"],"definitions":{"test":{"row":0,"act":1,"name":"Test","questId":1,
                 "states":[{"row":0,"order":3,"present":["seen"],"missing":[],"text":"later","message":""},
-                          {"row":1,"order":2,"present":["seen"],"missing":["done"],"text":"now","message":""}]}}}
+                          {"row":1,"order":2,"present":["seen"],"missing":["done"],"text":"now","message":""}]},
+                "RenlysTools":{"row":5,"act":1,"name":"Finding the Forge","questId":5,
+                "states":[{"row":57,"order":0,"present":[],"missing":[],"text":"complete","message":"","leaguePresent":[4026]},
+                          {"row":58,"order":1,"present":["seen"],"missing":[],"text":"bring","message":"","leagueMissing":[4026]}]}}}
                 """);
             var table = Poe2Quests.Load(path);
             var session = new InstanceSessionPoe2(new(200, 200, 100), quests: table, questFlags: ["seen"]);
@@ -318,6 +333,10 @@ public class Act1QuestsPoe2Tests
             Assert.DoesNotContain("done", session.QuestFlags);
             Assert.Equal("later", table.CurrentStage("test", new HashSet<string> { "seen", "done" })?.Text);
             Assert.Null(table.CurrentStage("test", new HashSet<string>()));
+            // QuestStates' league flag conditions: complete only with the tools handed back (0xfba, CraftingBenchToolsUsed).
+            Assert.Null(table.CurrentStage("RenlysTools", new HashSet<string>()));
+            Assert.Equal("bring", table.CurrentStage("RenlysTools", new HashSet<string> { "seen" })?.Text);
+            Assert.Equal("complete", table.CurrentStage("RenlysTools", new HashSet<string> { "seen", Poe2Benches.ToolsUsed })?.Text);
         }
         finally { File.Delete(path); }
     }
@@ -345,5 +364,67 @@ public class Act1QuestsPoe2Tests
             Assert.Equal(["Lute"], q.QuestItemsUsedBy("UnaLuteQuestDeliveredLute"));
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void After_the_meeting_the_forge_renly_talks_and_the_gate_one_does_not()
+    {
+        ServerObjectPoe2[] At() => [Poe2ServerObjects.Of(RenlyType, 230, 200), Poe2ServerObjects.Of(RenlyIntroType, 205, 200)];
+        InstanceSessionPoe2 Enter(IEnumerable<string> flags) => new(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 100, Mana: 30, ClassRow: 6), walkSpeed: 10,
+            levelStarts: [0, 1, 2], itemTypes: Types, gemTable: Gems, serverObjects: At(), questFlags: flags, quests: Quests, area: Poe2Areas.ById("G1_town"));
+        void Click2(InstanceSessionPoe2 s, uint id, double at) { s.Handle(Click(id), at); s.Handle(InstanceCombatPoe2Tests.Release, at); s.Tick(at + 4); }
+        var session = Enter([]);
+        session.Handle(AreaGenerated, 0);
+        Click2(session, 0x1002, 0);
+        Assert.Equal(0x1002u, session.TalkingTo);
+        session.Handle(Option(0), 4);
+        session.Handle(Goodbye, 5);
+        session.Handle(Goodbye, 6);
+        Assert.Contains("Met-Renly", session.QuestFlags);
+        var after = session;
+        for (int visit = 0; visit < 2; visit++)
+        {
+            var (forge, gate) = (after.ServerObjects[0], after.ServerObjects[1]);
+            Assert.Equal((2, 2), (forge.TransitionState, gate.TransitionState));
+            double at = 10 * (visit + 1);
+            Click2(after, 0x1002, at);
+            uint stale = after.TalkingTo;
+            after.Handle(Goodbye, at + 4.5);
+            Click2(after, 0x1001, at + 5);
+            Assert.Equal((0u, 0x1001u), (stale, after.TalkingTo));
+            var again = Enter(after.QuestFlags);
+            again.Handle(AreaGenerated, 0);
+            after = again;
+        }
+    }
+
+    [Fact]
+    public void The_lute_is_found_wherever_it_lies_when_it_is_handed_over()
+    {
+        var other = Types.Values.First(t => t.Id != Lute && t.Width == 1 && t.Height == 1);
+        var saves = new List<IReadOnlyList<SavedItem>>();
+        InstanceSessionPoe2 Enter(IEnumerable<string> flags, IEnumerable<SavedItem> items) => new(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 100, Mana: 30, ClassRow: 6), walkSpeed: 10,
+            levelStarts: [0, 1, 2], itemTypes: Types, gemTable: Gems, items: items, onItems: saves.Add, serverObjects: [Poe2ServerObjects.Of(UnaType, 210, 200)],
+            questFlags: flags, quests: Quests, area: Poe2Areas.ById("G1_town"));
+        var session = Enter(["UnaLuteQuestHaveLute"], [new SavedItem(Main, 0, 0, Types[Lute].Hash, 1), new SavedItem(Main, 6, 0, other.Hash, 1)]);
+        Open(session, 0x1001);
+        void Move(uint hash, int x)
+        {
+            session.Handle(Convert.FromHexString($"002A00{Main:X8}{session.MainInventory.Single(e => e.Item.TypeHash == hash).Id:X8}000000"), 1);
+            session.Handle(Convert.FromHexString($"002C00{Main:X8}{x:X8}00000000000000"), 1);
+            Assert.Null(session.Held);
+        }
+        Move(Types[Lute].Hash, 9);
+        Move(other.Hash, 0);
+        session.Handle(Option(16), 2);
+        session.Handle(Goodbye, 3);
+        session.Handle(Goodbye, 4);
+        for (int visit = 0; visit < 2; visit++)
+        {
+            Assert.Equal((other.Hash, 0), session.MainInventory.Select(e => (e.Item.TypeHash, (int)e.X)).Single());
+            Assert.Single(session.QuestFlags, "UnaLuteQuestDeliveredLute");
+            Assert.DoesNotContain("UnaLuteQuestHaveLute", session.QuestFlags);
+            session = Enter(session.QuestFlags, saves[^1]);
+        }
     }
 }

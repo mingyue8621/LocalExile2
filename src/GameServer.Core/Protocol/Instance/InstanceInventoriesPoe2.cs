@@ -125,7 +125,7 @@ public static class InstanceInventoriesPoe2
         return w.U8(0).ToArray();
     }
 
-    /// <summary>The length of one <see cref="AddInventory"/> message (the entry sends them as one buffer).</summary>
+    /// <summary>The length of an <see cref="AddInventory"/> without a sub-stash key.</summary>
     public const int AddInventoryLength = 14;
 
     /// <summary>The 0xdf inventory flag that adds the sub-stash key: build 26744644's inventory reader (0x1425bb0f0, from
@@ -136,23 +136,17 @@ public static class InstanceInventoriesPoe2
     /// <summary>The length of an <see cref="AddInventory"/> with a sub-stash key.</summary>
     public const int AddSubStashInventoryLength = AddInventoryLength + 8;
 
-    // The flags follow the two-byte id, route, manager, inventory id, kind, row and dimensions.
-    public static int RegistrationLength(ReadOnlySpan<byte> data)
-    {
-        if (data.Length < AddInventoryLength || (data[0] << 8 | data[1]) != AddInventoryId)
-            throw new InvalidDataException("Invalid inventory registration header");
-        int length = (data[12] & SubStashFlag) != 0 ? AddSubStashInventoryLength : AddInventoryLength;
-        return data.Length >= length ? length : throw new InvalidDataException("Truncated sub-stash registration");
-    }
+    /// <summary>The length of the <see cref="AddInventory"/> message <paramref name="buffer"/> starts with: the entry sends its
+    /// inventories as one buffer, those with a sub-stash key among them. Flag bit 4's four u32 and items in the message are
+    /// never written here.</summary>
+    public static int LengthOfAddInventory(ReadOnlySpan<byte> buffer) =>
+        buffer.Length > 12 && (buffer[12] & SubStashFlag) != 0 ? AddSubStashInventoryLength : AddInventoryLength;
 
-    public static int RegistrationCount(ReadOnlySpan<byte> batch)
+    /// <summary>How many <see cref="AddInventory"/> messages a buffer of them holds.</summary>
+    public static int CountAddInventories(ReadOnlySpan<byte> buffer)
     {
         int count = 0;
-        while (!batch.IsEmpty)
-        {
-            batch = batch[RegistrationLength(batch)..];
-            count++;
-        }
+        for (int at = 0; at < buffer.Length; at += LengthOfAddInventory(buffer[at..])) count++;
         return count;
     }
 

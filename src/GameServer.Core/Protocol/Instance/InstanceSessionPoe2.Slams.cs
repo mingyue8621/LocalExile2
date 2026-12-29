@@ -8,9 +8,10 @@ namespace GameServer.Core.Protocol.Instance;
 /// <see cref="Poe2Gems.Combat"/> values: Rolling Slam adds 1000 ms to the attack, slams once at 75 % of the damage in
 /// front of the player, rolls and slams again at 150 % further on. The client plays the action from the 0x1c8 echo and
 /// only the server's 0x1cf hits count; without them the slam was animated but harmless (live 2026-11-05).
-/// The geometry and timing are ours: hit k of n lands at (k + 1) / (n + 1) of the attack time; the first hit's centre
-/// is the weapon's reach towards the aim, the later ones' the reach plus the skill's attack_maximum_action_distance_+
-/// (AddedReach); radii get <see cref="AreaSlack"/> for the estimates' error.
+/// A weapon's basic attack strikes what its swing covers (<see cref="Poe2PlayerSwing"/>), at its clip's contact. For the
+/// rest, and where the data has no pattern, the geometry and timing are ours: hit k of n lands at (k + 1) / (n + 1) of the attack time; the first hit's centre
+/// is the weapon's reach towards the aim, the later ones' the reach plus the skill's added action distance plus
+/// <see cref="RollCells"/>; radii get <see cref="AreaSlack"/> for the estimates' error.
 /// </summary>
 public sealed partial class InstanceSessionPoe2
 {
@@ -20,9 +21,14 @@ public sealed partial class InstanceSessionPoe2
     /// <summary>Cells added to an area's radius for the error of the walk and monster estimates (ours).</summary>
     public const double AreaSlack = ReachSlack;
 
+    /// <summary>How far a skill with several hits carries the player before its last one (Rolling Slam's roll), in
+    /// cells: our guess, for a player without the clips' data (InstanceSessionPoe2.MoveEnds.cs, RollsByClip).</summary>
+    public const double RollCells = 3;
+
     // A hit of an attack at the ground: it lands at At on the monsters within Radius cells of Centre, rolling damage
     // in [Minimum, Maximum].
-    private sealed record PendingAreaHit(double At, (int X, int Y) Centre, double Radius, int Minimum, int Maximum, uint SkillId = 0, int Increase = 0);
+    private sealed record PendingAreaHit(double At, (int X, int Y) Centre, double Radius, int Minimum, int Maximum, uint SkillId = 0,
+        PlayerSwing? Swing = null, int Increase = 0);
 
     private readonly List<PendingAreaHit> _areaHits = [];
 
@@ -38,17 +44,17 @@ public sealed partial class InstanceSessionPoe2
         public double ClipDistance(double now) => Cells((now - Start) / (End - Start));
     }
 
-    private (int X, int Y) SlamCell(SlamTravel travel, SlamMotion motion, double now) => AttacksPoe2.MoveEnd(travel.From, UnitOf(motion.Aim),
+    private (int X, int Y) SlamCell(SlamTravel travel, SlamMotion motion, double now) => AttacksPoe2.MoveEnd(travel.From, FarOf(motion.Aim),
         Math.Min(motion.Limit, motion.ClipDistance(now) - motion.Consumed), _playerWalkable);
 
     private (int X, int Y) SlamCentre(SlamTravel travel, SlamMotion motion, double at)
     {
-        var direction = UnitOf(motion.Aim);
+        var direction = FarOf(motion.Aim);
         return Toward(SlamCell(travel, motion, at), ((int)Math.Round(direction.X), (int)Math.Round(direction.Y)), motion.ContactReach);
     }
 
     // A direction long enough for MoveEnd, which takes its length as the wanted distance.
-    private static (double X, double Y) UnitOf((int X, int Y) aim)
+    private static (double X, double Y) FarOf((int X, int Y) aim)
     {
         double length = Math.Sqrt((double)aim.X * aim.X + (double)aim.Y * aim.Y) / 1000;
         return (aim.X / length, aim.Y / length);
@@ -108,15 +114,47 @@ public sealed partial class InstanceSessionPoe2
         return InstanceMovementPoe2.DirectionMoveEcho(PlayerId, 0, 0, at.X, at.Y);
     }
 
-    // The level's combat values of the gem behind a skill id (FirstGemSkillId + slot), with its supports' cost, damage
+    // The level's combat values of the gem behind a skill id (InstanceGemsPoe2.GemSkillId(slot)), with its supports' cost, damage
     // and area (InstanceGemsPoe2.Supported, wave 46); null for the other skills.
-    private Poe2Gems.Combat? GemCombat(uint skillId)
+    internal Poe2Gems.Combat? GemCombat(uint skillId) => AtActionSpeed(GemCombatOf(skillId));
+
+    private Poe2Gems.Combat? GemCombatOf(uint skillId) => MakeGemCombatOf(skillId);
+
+    private Poe2Gems.Combat? MakeGemCombatOf(uint skillId)
     {
-        uint slot = skillId - InstanceGemsPoe2.FirstGemSkillId;
-        return skillId >= InstanceGemsPoe2.FirstGemSkillId && slot < InstanceGemsPoe2.SkillSlotCount && _gems.TryGetValue((byte)slot, out var g)
-            ? InstanceGemsPoe2.SupportedCombat(g.Gem, EquippedLevel(g.Gem, g.Level), SupportsOf((byte)slot))
+        if (skillId == Poe2StartingSkills.WeaponGrantedSkillId && ThrowGem is { } thrown)
+            return KeptCombat(skillId, thrown, ThrowLevel, SupportsOf(byte.MaxValue - 3), SkillPlayerStats());
+        if (DefaultStrike(skillId) is { } strike) return KeptCombat(skillId, strike, strike.Levels[0].GemLevel, [], SkillPlayerStats());
+        if (skillId == Poe2StartingSkills.WeaponGrantedSkillId)      // Reflection's cost is its own (InstanceSessionPoe2.Reflection.cs)
+            return ReflectionGem is null && GemOf(skillId) is { } based ? KeptCombat(skillId, based.Gem, based.Level, SupportsOf(based.Slot), SkillPlayerStats()) : null;
+        if (HandSkillOf(skillId) is { } hand) return KeptCombat(skillId, hand.Effect, hand.Level, SupportsOf(hand.Slot), SkillPlayerStats());
+        if (SocketedGemOf(skillId) is { } inner) return KeptCombat(skillId, inner.Gem, inner.Level, SupportsOf(inner.Slot), SkillPlayerStats());
+        if (ModSkillGem(skillId) is { } granted) return KeptCombat(skillId, granted.Gem, granted.Level, SupportsOf(granted.Slot), SkillPlayerStats());
+        uint slot = InstanceGemsPoe2.SlotOf(skillId);
+        return slot < InstanceGemsPoe2.GemSlotCount && _gems.TryGetValue((byte)slot, out var g)
+            ? KeptCombat(skillId, WithSupportQuality(g.Gem.Effect.Id == TrapsPoe2.Weaver ? WithSocketedCost(g.Gem, EquippedLevel(g.Gem, g.Level, (byte)slot), skillId) : g.Gem, (byte)slot), EquippedLevel(g.Gem, g.Level, (byte)slot), SupportsOf((byte)slot), CostStatsOf((byte)slot))
             : null;
     }
+
+    // Made again when the gem, its level, one of its supports or the player's stats are others: each of these is a new object after a change.
+    private Poe2Gems.Combat? KeptCombat(uint skillId, Poe2Gems.Gem gem, int level, IReadOnlyList<(Poe2Gems.Gem Gem, int Level)> supports, IReadOnlyDictionary<string, int>? player)
+    {
+        var fit = SupportsPoe2.FitOf(gem, supports);
+        if (_combatsKept.TryGetValue(skillId, out var kept) && ReferenceEquals(kept.Gem, gem) && kept.Level == level && ReferenceEquals(kept.Fit, fit)
+            && ReferenceEquals(kept.Player, player))
+        {
+            if (KeptCheck.Now) KeptCheck.Same("combat", kept.Made, InstanceGemsPoe2.SupportedCombat(gem, level, supports, player));
+            return kept.Made;
+        }
+        CombatsMade++;
+        var made = InstanceGemsPoe2.SupportedCombat(gem, level, supports, player);
+        _combatsKept[skillId] = (gem, level, fit, player, made);
+        return made;
+    }
+
+    private readonly Dictionary<uint, (Poe2Gems.Gem Gem, int Level, SupportsPoe2.Fit Fit, IReadOnlyDictionary<string, int>? Player, Poe2Gems.Combat? Made)> _combatsKept = [];
+    /// <summary>How often a skill's combat values were made anew (tests).</summary>
+    internal int CombatsMade { get; private set; }
 
     // Queues the hits of an attack used at the ground from the player's cell towards aim (relative to it), swinging
     // from `now` (the arrival of the walk into reach). The action starts once the previous one has ended. Later re-aims
@@ -129,22 +167,26 @@ public sealed partial class InstanceSessionPoe2
         // The time the client asks the swing's animation for (InstanceSessionPoe2.PlayerAttackTime.cs).
         var clock = PlayerAttackClock(skillId, attack, combat);
         double seconds = clock.Seconds;
-        var effect = PlayerEffectId(skillId);
-        var contacts = PlayerContacts(effect, skillId, seconds, clock.ByHand);
+        string? effectId = PlayerEffectId(skillId);
         double start = Math.Max(now, _attackFreeAt);
+        int? part = ClipPart(effectId, start, now);
+        PlaysClipPart(effectId, part, start, seconds, now);
+        var contacts = PlayerContacts(effectId, skillId, seconds, clock.ByHand, part);
         double weapon = attack.Range / UnitsPerCell;
-        double far = (attack.Range + (combat?.AddedReach ?? 0)) / UnitsPerCell;
+        double far = (attack.Range + (combat?.AddedReach ?? 0)) / UnitsPerCell + (hits.Count > 1 ? RollCells : 0);
+        if (combat is null) BeginUse(now);   // a gem's attack has begun already
         for (int k = 0; k < hits.Count; k++)
         {
             double scale = (10_000 + hits[k].Multiplier) / 10_000.0, reach = k == 0 ? weapon : far;
             bool last = k == hits.Count - 1 && hits.Count > 1;
-            double at = HitTime(contacts, k, hits.Count, start, seconds, effect);
+            double at = HitTime(contacts, k, hits.Count, start, seconds, effectId);
             if (last) _slamTravel = new(from, Toward(from, aim, Math.Max(0, far - weapon)), at, start + seconds);
             _areaHits.Add(new(at, Toward(from, aim, swept / 2 ?? reach),
                 (swept / 2 ?? AreaCells(hits[k].Radius)) + AreaSlack,
                 (int)Math.Round(attack.MinimumDamage * scale, MidpointRounding.AwayFromZero),
                 (int)Math.Round(attack.MaximumDamage * scale, MidpointRounding.AwayFromZero),
-                skillId, AttackPassiveIncrease(skillId, attack)));
+                skillId, hits[k].Radius == 0 ? SwingOf(effectId, seconds, aim, attack.Range, k, hits.Count) : null,
+                AttackPassiveIncrease(skillId, attack)));
         }
         _attackFreeAt = start + seconds;
         NoteActionTiming(skillId, start, seconds);
@@ -168,24 +210,19 @@ public sealed partial class InstanceSessionPoe2
         _areaHits.RemoveAll(a => a.At <= now);
         foreach (var hit in landed)
         {
-            if (_bell is not null && hit.Maximum > 0)
-                foreach (var m in StrikeBell(hit.Centre, hit.Radius, now)) yield return m;
             foreach (var m in BreakChestsIn(hit.Centre, hit.Radius)) yield return m;
+            var player = Walk.Cell(now);
             for (int i = 0; i < _monsters.Count; i++)
             {
-                if (_monsterLife[i] <= 0 || Distance(MonsterCell(i, now), hit.Centre) > hit.Radius) continue;
+                if (_monsterLife[i] <= 0) continue;
+                // A melee swing strikes what its damage pattern covers; without one, the area at the weapon's reach.
+                if (hit.Swing is { } swing ? !Swings(swing, player, i, now) : !InArea(i, hit.Centre, hit.Radius, now)) continue;
                 Provoke(i);
-                var from = Walk.Cell(now);
-                var target = MonsterCell(i, now);
-                yield return TrackHit(InstanceSkillsPoe2.ActionHit(PlayerId, MonsterId(i), InstanceSkillsPoe2.MeleeHitFlags,
-                    InstanceSkillsPoe2.HitAngle(target.X - from.X, target.Y - from.Y)), i, now);
-                if (GemOf(hit.SkillId) is null && hit.Maximum > 0)
-                {
-                    GainCombo(hit.SkillId, now);
-                    UpdateCombo(hit.SkillId, consume: false);
-                }
-                foreach (var m in DamageMonsterWith(hit.SkillId, i,
-                    Increased(_random.Next(hit.Minimum, Math.Max(hit.Minimum, hit.Maximum) + 1), hit.Increase), now)) yield return m;
+                int damage = Increased(_random.Next(hit.Minimum, Math.Max(hit.Minimum, hit.Maximum) + 1), hit.Increase);
+                var gained = EmpoweredGain(hit.SkillId, damage);
+                int before = _monsterLife[i];
+                foreach (var m in WithChaosShare(gained.Chaos, damage + gained.Total, () => DamageMonsterWith(hit.SkillId, i, damage + (int)Math.Round(gained.Total), now))) yield return m;
+                NoteHitKind(true, false, DealtTo(i, before), now);
             }
         }
     }

@@ -129,6 +129,8 @@ public class ProgressionRulesPoe2Tests
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
+    static readonly TimeSpan Kept = TimeSpan.FromMinutes(8);
+
     static Poe2Monster Monster(int x) => new("Metadata/Monsters/Zombies/CourtGuardZombieUnarmed", 1736, 2,
         new MonsterObjectPoe2(x, 200, 20, MonsterObjectPoe2.BaseComponents), null, null, null);
 
@@ -136,59 +138,87 @@ public class ProgressionRulesPoe2Tests
     public void Re_entering_an_instance_keeps_its_killed_monsters_dead()
     {
         var clock = new FakeClock();
-        var memory = new Poe2InstanceMonsters(clock, TimeSpan.FromMinutes(6));
+        var memory = new Poe2InstanceMonsters(clock);
         int rolls = 0;
         IReadOnlyList<Poe2Monster> Roll() { rolls++; return [Monster(10), Monster(20), Monster(30)]; }
 
-        var first = memory.Enter("9875|7", Roll);
+        var first = memory.Enter("9875|7", Kept, Roll);
         Assert.True(first.Rolled);
         memory.Leave(first, i => i == 1);   // the second one was killed
 
         clock.Now += TimeSpan.FromMinutes(5);
-        var second = memory.Enter("9875|7", Roll);
+        var second = memory.Enter("9875|7", Kept, Roll);
         Assert.False(second.Rolled);
-        Assert.Equal([10, 30], second.Monsters.Select(m => m.Object.GridX));
-        memory.Leave(second, i => i == 1);  // now the third (index 1 of this visit)
+        Assert.Equal([10, 30], second.Monsters.Where(m => !m.Killed).Select(m => m.Object.GridX));
+        memory.Leave(second, i => i >= 1);  // now the third too
 
-        var third = memory.Enter("9875|7", Roll);
-        Assert.Equal([10], third.Monsters.Select(m => m.Object.GridX));
+        var third = memory.Enter("9875|7", Kept, Roll);
+        Assert.Equal([10], third.Monsters.Where(m => !m.Killed).Select(m => m.Object.GridX));
         Assert.Equal(2, memory.Killed("9875|7"));
         Assert.Equal(1, rolls);
         memory.Leave(third, _ => false);
 
+        // Resurrect at Checkpoint brought them back: alive at the next entry too.
+        Assert.Equal(3, memory.Enter("9875|7", Kept, Roll).Monsters.Count(m => !m.Killed));
+
         // Another instance of the area is its own.
-        Assert.Equal(3, memory.Enter("9875|8", Roll).Monsters.Count);
+        Assert.Equal(3, memory.Enter("9875|8", Kept, Roll).Monsters.Count);
     }
 
+    /// <summary>Auth lets a player in at the last second and the client needs some more to load: the kills are still known. An
+    /// instance no one came back to is forgotten after its own time.</summary>
     [Fact]
-    public void An_instance_empty_for_its_lifetime_is_rolled_again()
+    public void An_instance_auth_lets_a_player_into_is_never_forgotten_and_the_others_after_their_own_time()
     {
         var clock = new FakeClock();
-        var memory = new Poe2InstanceMonsters(clock, TimeSpan.FromMinutes(6));
-        int rolls = 0;
-        IReadOnlyList<Poe2Monster> Roll() { rolls++; return [Monster(10), Monster(20)]; }
+        var memory = new Poe2InstanceMonsters(clock);
+        IReadOnlyList<Poe2Monster> Roll() => [Monster(10), Monster(20)];
+        foreach (var (key, minutes) in new[] { ("a", 8), ("b", 8), ("c", 14) })
+            memory.Leave(memory.Enter(key, TimeSpan.FromMinutes(minutes), Roll), _ => true);
+        clock.Now += TimeSpan.FromMinutes(8) + TimeSpan.FromSeconds(5);
 
-        var visit = memory.Enter("9875|7", Roll);
-        memory.Leave(visit, _ => true);
-        clock.Now += TimeSpan.FromMinutes(6);
-
-        var again = memory.Enter("9875|7", Roll);
-        Assert.True(again.Rolled);
-        Assert.Equal(2, again.Monsters.Count);
-        Assert.Equal(2, rolls);
+        var back = memory.Enter("a", TimeSpan.FromMinutes(8), Roll);
+        Assert.False(back.Rolled);
+        Assert.All(back.Monsters, m => Assert.True(m.Killed));
+        Assert.Equal((2, 0, 2), (memory.Count, memory.Killed("b"), memory.Killed("c")));
+        // A new instance has another key.
+        Assert.True(memory.Enter("d", TimeSpan.FromMinutes(8), Roll).Rolled);
     }
 
     [Fact]
     public void An_instance_with_a_player_in_it_does_not_expire()
     {
         var clock = new FakeClock();
-        var memory = new Poe2InstanceMonsters(clock, TimeSpan.FromMinutes(6));
-        var a = memory.Enter("k", () => [Monster(10)]);
-        var b = memory.Enter("k", () => [Monster(99)]);   // a second connection (a relog before the first one closed)
+        var memory = new Poe2InstanceMonsters(clock);
+        var a = memory.Enter("k", Kept, () => [Monster(10)]);
+        var b = memory.Enter("k", Kept, () => [Monster(99)]);   // a second connection (a relog before the first one closed)
         memory.Leave(a, _ => true);
         clock.Now += TimeSpan.FromHours(1);
         Assert.Equal(1, memory.Count);
         memory.Leave(b, _ => false);
         Assert.Equal(1, memory.Killed("k"));
+    }
+
+    [Fact]
+    public void Each_death_in_a_map_costs_once_and_never_the_level()
+    {
+        var (session, saved) = Dying(Map, rules: true);
+        double now = 0;
+        uint before = 1025;
+        for (int death = 1; death <= 6; death++)
+        {
+            for (; session.PlayerLife > 0 && now < 1000; now += 0.1) session.Tick(now);
+            Assert.Equal(0, session.PlayerLife);
+            for (double end = now + 3; now < end; now += 0.1) session.Tick(now);         // dead on the ground
+            uint expected = Math.Max(525, before - 123);
+            Assert.Equal((expected, 2), (session.Experience, session.Level));
+            Assert.Equal(expected, saved[^1]);
+            before = expected;
+            session.Handle(Convert.FromHexString("006C0000"), now);
+            Assert.True(session.PlayerLife > 0);
+            session.Walk.Place(203, 200, now);
+        }
+        Assert.Equal([902u, 779u, 656u, 533u, 525u], saved.Distinct());
+        Assert.InRange(saved.Count, 5, 6);
     }
 }

@@ -54,6 +54,34 @@ public class ServerLevelsPoe2Tests : IDisposable
     }
 
     [Fact]
+    public async Task A_client_level_that_differs_from_the_generated_one_is_logged()
+    {
+        var levels = Levels(ServerLevelsPoe2.Mode.Fallback);
+        await levels.Load("G1_5", 1);                            // MadeUp's tile hash is 7
+
+        Assert.False(await levels.CheckClient("G1_5", 1, 7));
+        Assert.DoesNotContain(_log, l => l.StartsWith("WARNING"));
+        Assert.True(await levels.CheckClient("G1_5", 1, 8));
+        Assert.Equal("WARNING G1_5 seed 1: the client's level differs from the generated one (tile hash 8, ours 7)", _log[^1]);
+    }
+
+    [Fact]
+    public async Task A_level_that_was_not_generated_is_not_compared()
+    {
+        Capture("G1_2", 1, [1, 1, 1, 1], 2, 2);
+        var levels = Levels(ServerLevelsPoe2.Mode.Fallback);
+        await levels.Load("G1_2", 1);
+        Assert.False(await levels.CheckClient("G1_2", 1, 8));     // served from its capture
+        Assert.False(await levels.CheckClient("G1_5", 1, 8));     // never loaded
+        Assert.Empty(_generated);
+
+        var failing = Levels(ServerLevelsPoe2.Mode.Fallback, (_, _) => throw new InvalidDataException("no level"));
+        await failing.Load("G1_5", 1);
+        Assert.False(await failing.CheckClient("G1_5", 1, 8));
+        Assert.DoesNotContain(_log, l => l.StartsWith("WARNING"));
+    }
+
+    [Fact]
     public async Task A_capture_wins_by_default_and_the_generator_when_preferred()
     {
         Capture("G1_2", 1, [1, 1, 1, 1], 2, 2);
@@ -208,6 +236,46 @@ public class ServerLevelsPoe2Tests : IDisposable
         var captured = await levels.Load("G1_town", 1);
         Assert.Empty(captured.TileNpcs);
         Assert.Equal([expected], (await levels.WithPoints(captured, "G1_town", 1)).TileNpcs);
+    }
+
+    // 2026-12-05: the quest markers (Poe2QuestMarkers) are no_serialise room lines no capture records: a generated level
+    // lists them apart, and a capture takes its generation's with the points.
+    [Fact]
+    public async Task The_quest_markers_come_with_a_generated_level_and_a_captures_generation()
+    {
+        const string GrimTangleSeen = "Metadata/Terrain/Gallows/Act1/1_4/Objects/GrimTangleSeen";
+        Poe2Level WithMarker(string a, uint s) => MadeUp(a, s) with
+        {
+            Objects = [.. MadeUp(a, s).Objects, new(GrimTangleSeen, null, "Metadata/Terrain/Gallows/Act1/1_4/Rooms/x.arm", 2, 0, 0)],
+        };
+        var generated = await Levels(ServerLevelsPoe2.Mode.Fallback, WithMarker).Load("G1_5", 1);
+        Assert.Equal(GrimTangleSeen, Assert.Single(generated.QuestMarkers).Type);
+
+        Capture("G1_4", 1, [1, 1, 1, 1, 1, 1], 3, 2);
+        var levels = Levels(ServerLevelsPoe2.Mode.Fallback, WithMarker);
+        var captured = await levels.Load("G1_4", 1);
+        Assert.Empty(captured.QuestMarkers);
+        var marker = Assert.Single((await levels.WithPoints(captured, "G1_4", 1)).QuestMarkers);
+        Assert.Equal((GrimTangleSeen, 2, 0), (marker.Type, marker.X, marker.Y));
+        Assert.Equal(["GrimTangleEntranceSeen"], Assert.Single(Poe2QuestMarkers.Triggers([marker])).Sets);
+    }
+
+    // boss_endcap.arm has the third Halani gate's trigger as a named point, not as an object line.
+    [Fact]
+    public async Task A_quest_marker_that_is_a_named_point_counts_too()
+    {
+        const string Gate3 = "Metadata/QuestObjects/Four_Act2/G2_3_Gate3Trigger", Room = "Metadata/Terrain/Gallows/Act2/2_3/Rooms/unique/boss_endcap.arm";
+        Poe2Level WithPoint(string a, uint s) => MadeUp(a, s) with { Points = [new("mapboss", 1, 1, 0, Room), new(Gate3, 2, 0, 0, Room)] };
+        var generated = await Levels(ServerLevelsPoe2.Mode.Fallback, WithPoint).Load("G1_5", 1);
+        Capture("G1_4", 1, [1, 1, 1, 1, 1, 1], 3, 2);
+        var levels = Levels(ServerLevelsPoe2.Mode.Fallback, WithPoint);
+        var captured = await levels.WithPoints(await levels.Load("G1_4", 1), "G1_4", 1);
+        foreach (var level in new[] { generated, captured })
+        {
+            var marker = Assert.Single(level.QuestMarkers);
+            Assert.Equal((Gate3, 2, 0, Room), (marker.Type, marker.X, marker.Y, marker.Room));
+            Assert.Equal(["G2_3ThirdGateBrokenSeen"], Assert.Single(Poe2QuestMarkers.Triggers([marker])).Sets);
+        }
     }
 
     [Fact]

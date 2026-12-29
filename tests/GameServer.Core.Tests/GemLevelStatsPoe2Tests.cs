@@ -10,17 +10,18 @@ namespace GameServer.Core.Tests;
 /// shows for a gem ("+1 Level from Global Modifiers"), and the skill's record is made with the same levels.</summary>
 public class GemLevelStatsPoe2Tests
 {
-    const uint Main = 1, Weapon1 = 3, Offhand1 = 4, First = InstanceGemsPoe2.FirstGemSkillId;
-    const int Fire = 0, Chaos = 1, Spell = 2, Sword = 3, Strength = 4, Melee = 5;             // rows of the GemTags table below
+    const uint Main = 1, Weapon1 = 3, Offhand1 = 4;
+    static readonly uint First = InstanceGemsPoe2.FirstGemSkillId;
+    const int Fire = 0, Chaos = 3, Spell = 4, Melee = 8, Strength = 10, Sword = 11;           // rows of the GemTags table below, the client's own but for the sword
     const uint ChaosSpell = 0x249d, FireSpell = 0x249a, SpellKey = 0x2499, SwordKey = 0x733d;   // 1.0.1's keys
     const ushort ChaosNode = 100, StrengthNode = 101;
     static readonly byte[] AreaGenerated = Convert.FromHexString("009A003533F5D53A64F181");
 
     // Stats rows, the client's keys less one, as in 1.0.1's table.
     static readonly Poe2ClientTables Tables = Load("""
-        [{"Id":"fire","LocalLevelStat":9369,"LocalQualityStat":9802},{"Id":"chaos","LocalLevelStat":9372,"LocalQualityStat":9805},
-         {"Id":"spell","LocalLevelStat":null,"LocalQualityStat":9368},{"Id":"sword","LocalLevelStat":null,"LocalQualityStat":29500},
-         {"Id":"strength","LocalLevelStat":null,"LocalQualityStat":9807},{"Id":"melee","LocalLevelStat":null,"LocalQualityStat":17331}]
+        [{"Id":"fire","LocalLevelStat":9369,"LocalQualityStat":9802},{"Id":"row1","LocalLevelStat":null,"LocalQualityStat":null},{"Id":"row2","LocalLevelStat":null,"LocalQualityStat":null},{"Id":"chaos","LocalLevelStat":9372,"LocalQualityStat":9805},
+         {"Id":"spell","LocalLevelStat":null,"LocalQualityStat":9368},{"Id":"row5","LocalLevelStat":null,"LocalQualityStat":null},{"Id":"row6","LocalLevelStat":null,"LocalQualityStat":null},{"Id":"row7","LocalLevelStat":null,"LocalQualityStat":null},{"Id":"melee","LocalLevelStat":null,"LocalQualityStat":17331},{"Id":"row9","LocalLevelStat":null,"LocalQualityStat":null},
+         {"Id":"strength","LocalLevelStat":null,"LocalQualityStat":9807},{"Id":"sword","LocalLevelStat":null,"LocalQualityStat":29500}]
         """);
 
     static Poe2ClientTables Load(string gemTags)
@@ -29,7 +30,7 @@ public class GemLevelStatsPoe2Tests
         Directory.CreateDirectory(Path.Combine(folder, "client-tables"));
         try
         {
-            File.WriteAllText(Path.Combine(folder, "client-tables.json"), """{"rows":{"GemTags":6}}""");
+            File.WriteAllText(Path.Combine(folder, "client-tables.json"), """{"rows":{"GemTags":12}}""");
             File.WriteAllText(Path.Combine(folder, "client-tables", "GemTags.json"), gemTags);
             var tables = Poe2ClientTables.Load(folder);
             Poe2GemLevelStats.Of(tables);                                          // reads the file, once
@@ -157,6 +158,8 @@ public class GemLevelStatsPoe2Tests
         Assert.Contains(off, packet => packet.SequenceEqual(refresh));
 
         var spell = Enter(ChaosSpellTags, items: [Item(Weapon1, Wand), Item(Main, Gloves, (6, 1))]);
+        // Settle the initial panel damage records before checking for glove-only changes.
+        _ = spell.Session.PassiveSkillRecordsChanged().ToArray();
         Assert.DoesNotContain(Move(spell, Main, spell.Session.MainInventory.Single().Id, gloves), packet => packet.SequenceEqual(refresh));
         Assert.Equal(1, spell.RecordLevel);
     }

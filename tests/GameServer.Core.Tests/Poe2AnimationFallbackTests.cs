@@ -98,7 +98,7 @@ public class Poe2AnimationFallbackTests
     [Fact]
     public void A_then_chain_is_timed_only_when_its_parts_agree()
     {
-        if (!Poe2AnimationClips.ThenPartsMustAgree) return;
+        if (Poe2AnimationClips.ThenFirstPart || !Poe2AnimationClips.ThenPartsMustAgree) return;
         // The Jungle Chieftain's three parts hit at 665, 629 and 701 ms: which one a swing plays is not known.
         var (t, gap) = Swing(Chief, "Melee");
         Assert.Null(t);
@@ -112,6 +112,36 @@ public class Poe2AnimationFallbackTests
     }
 
     [Fact]
+    public void A_then_chain_is_timed_by_its_first_part()
+    {
+        if (!Poe2AnimationClips.ThenFirstPart) return;
+        // The key itself is the head of the chain: the Jungle Chieftain's first part, which hits at 665 ms.
+        var (t, gap) = Swing(Chief, "Melee");
+        Assert.True(t is not null, gap);
+        Assert.Equal(0.665, t!.ContactSeconds, 6);
+        Assert.NotNull(Clips.ActionSeconds(Chief, "Melee", 0x8001, null, 1));
+    }
+
+    [Fact]
+    public void A_later_part_of_a_then_chain_is_a_key_of_its_own()
+    {
+        if (!Poe2AnimationClips.ThenFirstPart || !Poe2AnimationClips.ThenNextPart) return;
+        Assert.Equal(3, Clips.ChainParts(Chief, "Melee"));
+        Assert.Equal((1, 1, 1), (Clips.ChainParts(Chief, "Throw"), Clips.ChainParts(Urchin, "MeleeCombo"), Clips.ChainParts("Metadata/Monsters/Unknown", "Melee")));
+        foreach (var (part, clip, contact, length) in new[] { (0, "attack_01", 0.665, 1.333), (1, "attack_02", 0.629, 1.266), (2, "attack_03", 0.701, 1.233) })
+        {
+            string key = Clips.ChainKey(Chief, "Melee", part);
+            var (t, gap) = Swing(Chief, key);
+            Assert.True(t is not null, gap);
+            Assert.Equal((clip, contact, length), (t!.Clip, Math.Round(t.ContactSeconds, 6), Math.Round(t.DurationSeconds, 6)));
+            Assert.Equal(length, Clips.ActionSeconds(Chief, key, 0x8001, null, 1)!.Value, 6);
+            Assert.Equal((int)Math.Round(length * 1000), Clips.KeyLengthMs(Chief, key));
+        }
+        Assert.Equal("Melee", Clips.ChainKey(Chief, "Melee", 3));
+        Assert.Equal("Throw", Clips.ChainKey(Chief, "Throw", 1));
+    }
+
+    [Fact]
     public void A_ranged_effect_without_an_animation_plays_its_class_default()
     {
         // animation_clips.py writes MonsterProjectileWeapon's default (vtable +0x720 0x141bfae90: Throw) for
@@ -120,5 +150,50 @@ public class Poe2AnimationFallbackTests
         var (t, gap) = Swing(Chief, "Throw", melee: false);
         Assert.True(t is not null, gap);
         Assert.Equal(0.533, t!.ContactSeconds, 6);
+    }
+
+    [Fact]
+    public void One_missing_key_plays_each_actors_own_fallback_in_any_order()
+    {
+        if (!Poe2AnimationClips.FallbacksEnabled || !Poe2AnimationClips.ThenFirstPart) return;
+        (string, double, double) Alone(string actor)
+        {
+            var t = Poe2AnimationClips.Parse(Json).Swing(actor, "MeleeCombo", 0x8001, null, (0, 6), (0, 6), 1, true).Timing!;
+            return (t.Clip, t.ContactSeconds, t.DurationSeconds);
+        }
+        string[] actors = [Urchin, Chief, Frog];
+        var alone = actors.ToDictionary(a => a, Alone);
+        Assert.Equal(3, alone.Values.Distinct().Count());
+        var shared = Poe2AnimationClips.Parse(Json);
+        foreach (string actor in new[] { Urchin, Chief, Urchin, Frog, Chief, Chief, Urchin, Frog })
+        {
+            var (t, gap) = shared.Swing(actor, "MeleeCombo", 0x8001, null, (0, 6), (0, 6), 1, true);
+            Assert.True(t is not null, gap);
+            Assert.Equal(alone[actor], (t!.Clip, t.ContactSeconds, t.DurationSeconds));
+        }
+    }
+
+    [Fact]
+    public void A_silent_part_of_a_chain_has_no_contact_and_takes_none_from_the_others()
+    {
+        if (!Poe2AnimationClips.ThenFirstPart || !Poe2AnimationClips.ThenNextPart) return;
+        double?[] Contacts(params string[] silent)
+        {
+            string json = Json;
+            foreach (string part in silent) json = System.Text.RegularExpressions.Regex.Replace(json, "(\"" + part + "\":\\{\"length\":\\d+),\"events\":\\{[^}]*\\}", "$1");
+            var clips = Poe2AnimationClips.Parse(json);
+            return [.. Enumerable.Range(0, 3).Select(n =>
+            {
+                var (t, gap) = clips.Swing(Chief, clips.ChainKey(Chief, "Melee", n), 0x8001, null, (0, 6), (0, 6), 1, true);
+                Assert.Equal(t is null, gap is not null);
+                if (t is null) Assert.Contains("has no contact event", gap);
+                else Assert.Equal("contact", t.Source);
+                return t?.ContactSeconds;
+            })];
+        }
+        Assert.Equal([0.665, 0.629, 0.701], Contacts());
+        Assert.Equal([null, 0.629, 0.701], Contacts("attack_01"));     // the windup is silent, the strike after it keeps its own time
+        Assert.Equal([0.665, null, 0.701], Contacts("attack_02"));
+        Assert.Equal([null, null, 0.701], Contacts("attack_01", "attack_02"));
     }
 }

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using GameServer.Core.Accounts;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Core.World;
 
@@ -67,6 +68,17 @@ public class QuestItemsPoe2Tests
         session.Handle(InstanceCombatPoe2Tests.Release, 0);
         session.Tick(1);
         return [.. session.Handle(Option(17), 1)];
+    }
+
+    // Goodbye, then the NPC clicked and the option picked anew: a reward row has no text, so Goodbye ends the dialogue.
+    static List<byte[]> AskAgain(InstanceSessionPoe2 session, double now)
+    {
+        session.Handle(Goodbye, now);
+        session.Handle(Click(0x1001), now + 0.1);
+        session.Handle(InstanceCombatPoe2Tests.Release, now + 0.1);
+        session.Tick(now + 0.5);
+        Assert.Equal(0x1001u, session.TalkingTo);
+        return [.. session.Handle(Option(17), now + 0.6)];
     }
 
     [Fact]
@@ -146,6 +158,111 @@ public class QuestItemsPoe2Tests
         Assert.Single(session.MainInventory, e => e.Item.TypeHash == Book.Hash);
     }
 
+    // An NPC with one QuestReward option of a direct offer without a "taken" flag, its book on the shape of the Beast's (2 x 2).
+    const string Held = "BeastKilledSkillBookHeld", Used = "BeastKilled-InterludeFinalSkillBookUsed";
+
+    static readonly Poe2Quests BeastQuests = new([Held, Used], [], offers: [new("A6BeastQuest", null, [(BookId, 1, 1)], Direct: true)],
+        questItems: new Dictionary<string, Poe2Quests.QuestItem> { [BookId] = new(Held, Used, "skill_book") });
+
+    static InstanceSessionPoe2 Doryani(NpcTalk talk, IEnumerable<string>? flags = null, IEnumerable<SavedItem>? items = null,
+        Action<IReadOnlyCollection<string>>? onFlags = null, string area = "G1_town", IEnumerable<SavedItem>? stash = null) =>
+        new(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 100, Mana: 30, ClassRow: 6), walkSpeed: 10, itemTypes: Types, items: items, stash: stash,
+            serverObjects: [Una() with { Talks = new Dictionary<int, NpcTalk> { [17] = talk } }], questFlags: flags, onQuestFlags: onFlags,
+            quests: BeastQuests, area: Poe2Areas.ById(area));
+
+    static int Books(InstanceSessionPoe2 session) => session.MainInventory.Count(e => e.Item.TypeHash == Book.Hash);
+
+    [Fact]
+    public void A_reward_without_room_keeps_its_option_until_the_item_is_given()
+    {
+        // server-objects-later.json, DoryaniEndgameTown 0: its start flag is the book's held flag, which also closes the option.
+        var talk = new NpcTalk(17, "QuestReward", Excludes: [Held, Used], Start: [Held], Offer: "A6BeastQuest");
+        SavedItem[] gaps = [.. from x in Enumerable.Range(0, 12) from y in Enumerable.Range(0, 5) where (x + y) % 2 == 0
+            select new SavedItem(Main, (byte)x, (byte)y, Wisdom.Hash, 1)];   // free cells, but no 2 x 2
+        IReadOnlyCollection<string> saved = [];
+        var full = Doryani(talk, items: gaps, onFlags: flags => saved = flags);
+        byte[] noRoom = InstanceSessionPoe2.InventoryFull();
+        Assert.Single(TakeReward(full), m => m.SequenceEqual(noRoom));
+        Assert.Single(AskAgain(full, 2), m => m.SequenceEqual(noRoom));   // still offered
+        Assert.Equal(0, Books(full));
+        Assert.DoesNotContain(Held, full.QuestFlags);
+        Assert.DoesNotContain(Held, saved);
+
+        // A new login with room: one book, and the option is closed.
+        var room = Doryani(talk, saved, onFlags: flags => saved = flags);
+        TakeReward(room);
+        Assert.Equal(1, Books(room));
+        Assert.Contains(Held, saved);
+        Assert.Empty(AskAgain(room, 2));
+        Assert.Equal(1, Books(room));
+    }
+
+    [Theory]
+    [InlineData(true)]    // MarakethTrader 16 (FindTheSuicideNote): closed by the used flag alone
+    [InlineData(false)]   // AlvaKingsmarchIntroOverBridge 1 (the Boat Charter): never closed
+    public void A_quest_item_the_character_holds_is_not_given_again(bool closedByUse)
+    {
+        var session = Doryani(new NpcTalk(17, "QuestReward", Excludes: closedByUse ? [Used] : [], Offer: "A6BeastQuest"), area: "G1_2");
+        TakeReward(session);
+        var again = AskAgain(session, 2);
+        Assert.NotEmpty(again);
+        Assert.DoesNotContain(again, m => m.SequenceEqual(InstanceSessionPoe2.InventoryFull()));   // refused, but not for want of room
+        Assert.Equal(1, Books(session));
+
+        // Left on the ground outside a town, it is had again.
+        session.Handle(Goodbye, 4);
+        uint book = session.MainInventory.Single(e => e.Item.TypeHash == Book.Hash).Id;
+        session.Handle(Convert.FromHexString($"003900{Main:X8}{book:X8}00000000FF0000"), 5);
+        session.Handle(Convert.FromHexString("002B00"), 5);
+        Assert.Equal(0, Books(session));
+        Assert.DoesNotContain(Held, session.QuestFlags);
+        AskAgain(session, 6);
+        Assert.Equal(1, Books(session));
+
+        session.Handle(Goodbye, 7);
+        session.Handle(Use(Main, session.MainInventory.Single(e => e.Item.TypeHash == Book.Hash).Id), 8);
+        AskAgain(session, 9);
+        Assert.Equal(closedByUse ? 0 : 1, Books(session));
+    }
+
+    // A save with the held flag and no book anywhere (dropped before the drop took the flag back, or refused by a full backpack).
+    [Theory]
+    [InlineData(true)]    // the Beast's option, which the held flag closes
+    [InlineData(false)]   // FindTheSuicideNote's, which it does not
+    public void A_held_flag_without_its_item_does_not_keep_the_reward_back(bool closedByHeld)
+    {
+        var talk = new NpcTalk(17, "QuestReward", Excludes: closedByHeld ? [Held, Used] : [Used], Start: closedByHeld ? [Held] : null, Offer: "A6BeastQuest");
+        IReadOnlyCollection<string> saved = [Held, "Met-Una"];
+        var session = Doryani(talk, BeastQuests.WithoutLostItems([.. saved], Types, []), [], onFlags: flags => saved = flags);
+        TakeReward(session);
+        Assert.Equal(1, Books(session));
+        Assert.Superset(new HashSet<string> { Held, "Met-Una" }, saved.ToHashSet());
+        session.Handle(Goodbye, 2);
+        session.Handle(Option(17), 3);
+        Assert.Equal(1, Books(session));
+
+        // In the stash it is not lost: refused, and the flag stays.
+        SavedItem[] stash = [new(InstanceStashPoe2.TabInventoryId(0), 0, 0, Book.Hash, 1)];
+        session = Doryani(talk, BeastQuests.WithoutLostItems([Held], Types, stash), [], stash: stash);
+        TakeReward(session);
+        Assert.Equal(0, Books(session));
+        Assert.Contains(Held, session.QuestFlags);
+        Assert.Single(session.StashTab(0));
+    }
+
+    [Fact]
+    public void Only_a_direct_reward_known_to_be_nowhere_loses_its_held_flag()
+    {
+        Assert.Equal(["A", "B"], BeastQuests.WithoutLostItems(["A", Held, "B"], Types, [new(Main, 0, 0, Wisdom.Hash, 1)]));
+        Assert.Equal([Held], BeastQuests.WithoutLostItems([Held], Types, [new(InstanceItemsPoe2.CursorInventoryId, 0, 0, Book.Hash, 1)]));
+        Assert.Equal([Held, Used], BeastQuests.WithoutLostItems([Held, Used], Types, []));                   // used: nothing to give again
+        Assert.Equal([Held], BeastQuests.WithoutLostItems([Held], new Dictionary<string, Poe2Items.ItemType>(), []));   // no item table
+        Assert.Equal(["UnaSkillBookHeld"], Quests.WithoutLostItems(["UnaSkillBookHeld"], Types, []));        // here not a direct offer
+        Poe2Quests key = new([], [], offers: [new("EndgameLeagueBreach", null, [(BookId, 1, 1)], Direct: true)],
+            questItems: new Dictionary<string, Poe2Quests.QuestItem> { [BookId] = new("QuestBreachstoneHeld", null) });
+        Assert.Equal(["QuestBreachstoneHeld"], key.WithoutLostItems(["QuestBreachstoneHeld"], Types, []));   // no used flag: spent or lost
+    }
+
     [Fact]
     public void An_offer_of_several_items_gives_the_first_until_the_reward_window_is_known()
     {
@@ -157,8 +274,9 @@ public class QuestItemsPoe2Tests
         Assert.Single(session.MainInventory, e => e.Item.TypeHash == Book.Hash);
         Assert.Contains("OminousAltarsQuestRewardTaken", session.QuestFlags);
         Assert.Contains(sent, m => m[1] == 0xde);
-        // The talk still plays.
-        Assert.Contains(InstanceNpcsPoe2.Talk(0x1001, 17), sent);
+        // The row has no text to play: the options follow.
+        Assert.Contains(InstanceNpcsPoe2.Talk(0x1001), sent);
+        Assert.DoesNotContain(InstanceNpcsPoe2.Talk(0x1001, 17), sent);
     }
 
     [Fact]
@@ -169,5 +287,37 @@ public class QuestItemsPoe2Tests
 
         // No flask in the bar: nothing, and no item of the main inventory is touched by the bar's id.
         Assert.Empty(session.Handle(Use(InstanceFlasksPoe2.FlaskInventoryId, 1), 1));
+    }
+
+    [Fact]
+    public void A_book_read_with_the_tree_open_gives_its_points_once()
+    {
+        var tree = new Poe2Passives(new Dictionary<ushort, Poe2Passives.Node>
+            { [0x0f60] = new(0x0f60, "melee_damage1", "Melee Damage", []), [0x0f61] = new(0x0f61, "melee_damage2", "Melee Damage", []), [0x0f62] = new(0x0f62, "melee_damage3", "Melee Damage", []) });
+        var allocated = new List<IReadOnlyList<int>>();
+        InstanceSessionPoe2 Enter(IEnumerable<string> flags, IEnumerable<SavedItem> items, IEnumerable<int>? passives, int points) =>
+            new(new PlayerObjectPoe2(GridX: 200, GridY: 200, Life: 100, Mana: 30, ClassRow: 6), walkSpeed: 10,
+                levelStarts: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], itemTypes: Types, items: items, questFlags: flags, quests: Quests, area: Poe2Areas.ById("G1_town"),
+                passiveNodes: tree, passives: passives, questPassivePoints: (ushort)points);
+        byte[] Allocate(ushort node) => new GameServer.Core.Protocol.Login.LoginWriter().U16(InstancePassivesPoe2.AllocateId).U8(0).U16(node).U8(0).U16(0).U8(0).ToArray();
+        var session = Enter(["UnaSkillBookHeld"], [new SavedItem(Main, 0, 0, Book.Hash, 1)], null, 0);
+        session.Handle(AreaGenerated, 0);
+        session.Handle(Allocate(0x0f60), 1);                  // no point yet
+        Assert.Empty(session.SavedPassives());
+        uint book = session.MainInventory.Single().Id;
+        session.Handle(Use(Main, book), 2);
+        Assert.Equal(2, session.QuestPassivePoints);
+        session.Handle(Allocate(0x0f60), 3);
+        session.Handle(Use(Main, book), 4);                   // the old item once more
+        Assert.Equal(2, session.QuestPassivePoints);
+        session.Handle(Allocate(0x0f61), 5);
+        session.Handle(Allocate(0x0f62), 6);                  // a third point is not there
+        Assert.Equal([0x0f60, 0x0f61], session.SavedPassives().Order());
+        var again = Enter(session.QuestFlags, session.SavedItems, session.SavedPassives(), 0);
+        again.Handle(AreaGenerated, 0);
+        again.Handle(Allocate(0x0f62), 1);
+        again.Handle(Use(Main, book), 2);
+        Assert.Equal(2, again.QuestPassivePoints);
+        Assert.Equal([0x0f60, 0x0f61], again.SavedPassives().Order());
     }
 }
