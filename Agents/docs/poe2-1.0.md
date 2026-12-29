@@ -731,7 +731,8 @@ chest drops. The last saved configuration is kept as mods/poe2.json.bak.
 ### Equipment and skill timing checks
 
 In the Cemetery of the Eternals, verify that the arena's entrance3 leads to the Hunting
-Grounds after Lachlann dies. The disabled local teleport in the same room must stay inactive.
+Grounds after Lachlann dies. Check seeds 1 and 2 (normal and mirrored). The exit is beyond
+the gate on the far side of the arena. The disabled local teleport must stay inactive.
 Re-entering with BitterGuyDestroyed should expose the exit even in a fresh instance. Check
 the reverse arrival by the arena exit and the onward road from the Hunting Grounds.
 

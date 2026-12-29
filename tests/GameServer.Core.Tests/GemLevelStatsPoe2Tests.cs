@@ -11,7 +11,7 @@ namespace GameServer.Core.Tests;
 public class GemLevelStatsPoe2Tests
 {
     const uint Main = 1, Weapon1 = 3, Offhand1 = 4, First = InstanceGemsPoe2.FirstGemSkillId;
-    const int Fire = 0, Chaos = 1, Spell = 2, Sword = 3, Strength = 4;             // rows of the GemTags table below
+    const int Fire = 0, Chaos = 1, Spell = 2, Sword = 3, Strength = 4, Melee = 5;             // rows of the GemTags table below
     const uint ChaosSpell = 0x249d, FireSpell = 0x249a, SpellKey = 0x2499, SwordKey = 0x733d;   // 1.0.1's keys
     const ushort ChaosNode = 100, StrengthNode = 101;
     static readonly byte[] AreaGenerated = Convert.FromHexString("009A003533F5D53A64F181");
@@ -20,7 +20,7 @@ public class GemLevelStatsPoe2Tests
     static readonly Poe2ClientTables Tables = Load("""
         [{"Id":"fire","LocalLevelStat":9369,"LocalQualityStat":9802},{"Id":"chaos","LocalLevelStat":9372,"LocalQualityStat":9805},
          {"Id":"spell","LocalLevelStat":null,"LocalQualityStat":9368},{"Id":"sword","LocalLevelStat":null,"LocalQualityStat":29500},
-         {"Id":"strength","LocalLevelStat":null,"LocalQualityStat":9807}]
+         {"Id":"strength","LocalLevelStat":null,"LocalQualityStat":9807},{"Id":"melee","LocalLevelStat":null,"LocalQualityStat":17331}]
         """);
 
     static Poe2ClientTables Load(string gemTags)
@@ -29,7 +29,7 @@ public class GemLevelStatsPoe2Tests
         Directory.CreateDirectory(Path.Combine(folder, "client-tables"));
         try
         {
-            File.WriteAllText(Path.Combine(folder, "client-tables.json"), """{"rows":{"GemTags":5}}""");
+            File.WriteAllText(Path.Combine(folder, "client-tables.json"), """{"rows":{"GemTags":6}}""");
             File.WriteAllText(Path.Combine(folder, "client-tables", "GemTags.json"), gemTags);
             var tables = Poe2ClientTables.Load(folder);
             Poe2GemLevelStats.Of(tables);                                          // reads the file, once
@@ -43,13 +43,15 @@ public class GemLevelStatsPoe2Tests
         ClassName: "Wand", Grants: new(177, "WeaponGrantedChaosboltPlayer", "Chaos Bolt", 750, [[1, 6193, 7957, 50, 90]]));
     static readonly Poe2Items.ItemType Focus = new("Metadata/Items/Armours/Focii/FourFocus1", 2500, "Twig Focus", 0x11223355, 2, 2, 1, 101,
         ["Base", "Mods", "Armour", "Sockets"], ItemClass: 27, Armour: new(0, 0, 10), Wieldable: 12, ClassName: "Focus");
+    static readonly Poe2Items.ItemType Gloves = new("Metadata/Items/Armours/Gloves/Test", 2501, "Gloves", 0x11223366, 2, 2, 1, 102,
+        ["Base", "Mods", "Armour", "Sockets"], Armour: new(15, 0, 0), ClassName: "Gloves");
     static readonly Poe2Items.ItemType TwoHandSword = new("Metadata/Items/Weapons/TwoHandWeapons/TwoHandSwords/Sword", 2019, "Sword", 105, 2, 4, 1, 1,
         ["Base", "LocalStats", "Mods", "Wieldable", "Weapon"], ItemClass: 15, Wieldable: 8,
         Weapon: new(6, 10, 690, 13, 500), Attack: new(400, 400), ClassName: "Two Hand Sword");
 
     static Poe2ModTable.Mod Mod(ushort hash, string stat) => new(stat, hash, stat, Poe2ModTable.Prefix, 1, 0, [stat], [new(stat, 1, 9)], [("default", 1)]);
     static readonly Poe2ModTable Mods = new([Mod(1, "chaos_spell_skill_gem_level_+"), Mod(2, "fire_spell_skill_gem_level_+"),
-        Mod(3, "spell_skill_gem_level_+"), Mod(4, "sword_skill_gem_level_+"), Mod(5, "corrupted_skill_gem_level_+")]);
+        Mod(3, "spell_skill_gem_level_+"), Mod(4, "sword_skill_gem_level_+"), Mod(5, "corrupted_skill_gem_level_+"), Mod(6, "melee_skill_gem_level_+")]);
 
     static readonly Poe2Passives Nodes = new(new Dictionary<ushort, Poe2Passives.Node>
     {
@@ -88,7 +90,7 @@ public class GemLevelStatsPoe2Tests
             Stats: [.. Poe2CharacterStats.For(witch, 1, Nodes.Modifiers((passives ?? []).Select(p => ((ushort)p, (ushort)0)))).Stats],
             Skills: [.. starting, .. InstanceGemsPoe2.Skills(table, gems, InstanceGemsPoe2.HandOf(starting))]);
         var session = new InstanceSessionPoe2(player, random: new Random(1), gems: gems, gemTable: table, gold: 100_000, passives: passives,
-            itemTypes: new[] { Wand, Focus, TwoHandSword }.ToDictionary(t => t.Id), weapon: Wand, items: items, mods: Mods,
+            itemTypes: new[] { Wand, Focus, TwoHandSword, Gloves }.ToDictionary(t => t.Id), weapon: Wand, items: items, mods: Mods,
             questPassivePoints: 5, passiveNodes: Nodes);
         session.SetUpPassiveRules(null, rules: true);
         return new(session, session.Handle(AreaGenerated, 0));
@@ -129,12 +131,45 @@ public class GemLevelStatsPoe2Tests
         Assert.Equal([Poe2Gems.Encode(Contagion.Row, 1, 0)], w.Session.Gems);
     }
 
+    // 1.0.1 binds the first gem to Q and controller Y on entry.
+    static byte[] FirstRefresh()
+    {
+        const int padY = InstanceSessionPoe2.FirstPadSlot + (int)InstanceSessionPoe2.PadButton.Y;
+        ulong slots = Poe2Build.Is101 ? (1UL << 3) | (1UL << padY) : 0UL;
+        return InstanceProtocolPoe2.SkillList([(First, slots)], merge: true);
+    }
+
+    [Fact]
+    public void Changing_melee_level_gloves_refreshes_the_panel_without_levelling_the_gem()
+    {
+        const uint gloves = Poe2Equipment.GlovesRow + 1, meleeKey = 17332;
+        var gem = TenLevels(SpellsPoe2Tests.SpellGem("TestStrike", ["Attack", "Melee"], 800, [new("TestStrike", [], new(), new())]));
+        var w = Enter([Melee], gem, items: [Item(Weapon1, Wand), Item(Main, Gloves, (6, 1))]);
+        var refresh = FirstRefresh();
+
+        var on = Move(w, Main, w.Session.MainInventory.Single().Id, gloves);
+        Assert.Equal((1, 2), (w.Sheet(meleeKey), w.RecordLevel));
+        Assert.Contains(on, packet => packet.SequenceEqual(refresh));
+        Assert.Equal([Poe2Gems.Encode(gem.Row, 1, 0)], w.Session.Gems);
+
+        var off = Move(w, gloves, w.Session.Worn[Poe2Equipment.GlovesRow].Single().Id, Main);
+        Assert.Equal((0, 1), (w.Sheet(meleeKey), w.RecordLevel));
+        Assert.Contains(off, packet => packet.SequenceEqual(refresh));
+
+        var spell = Enter(ChaosSpellTags, items: [Item(Weapon1, Wand), Item(Main, Gloves, (6, 1))]);
+        Assert.DoesNotContain(Move(spell, Main, spell.Session.MainInventory.Single().Id, gloves), packet => packet.SequenceEqual(refresh));
+        Assert.Equal(1, spell.RecordLevel);
+    }
+
     [Fact]
     public void Putting_an_item_on_sends_its_levels_and_taking_it_off_sends_0()
     {
         var w = Enter(ChaosSpellTags, items: [Item(Weapon1, Wand, (1, 1)), Item(Main, Focus, (1, 2))]);
 
-        var on = StatLists(Move(w, Main, w.Session.MainInventory.Single().Id, Offhand1));
+        var replies = Move(w, Main, w.Session.MainInventory.Single().Id, Offhand1);
+        var on = StatLists(replies);
+        Assert.Contains(replies.SkipWhile(packet => packet != on.Last()).Skip(1),
+            packet => packet.SequenceEqual(FirstRefresh()));
         Assert.Equal((3, 4), (w.Sheet(ChaosSpell), w.RecordLevel));
         Assert.Equal(3, on.Count);                                                 // the base list and both weapon sets'
         Assert.All(on, m => Assert.Equal(3, Sent([m], ChaosSpell)));

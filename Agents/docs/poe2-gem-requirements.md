@@ -4,6 +4,13 @@ What level and attributes a skill gem asks for, where the client checks them, an
 short (SKILL-05). Read from the Steam client of build 27491293 without running it, and from its tables. Nothing here has
 been tried with a live client.
 
+## Equipment bonuses and the skill panel
+
+The gem keeps its base level and experience. A global melee level bonus applies to skills tagged melee.
+When equipment changes an effective level, the server sends the updated player stats and Actor skill records
+before refreshing the skill list with the existing bindings. This also applies when the item adds attack damage
+and changes the hand records. The packet order is tested offline. Live panel rendering remains unverified.
+
 ## What a gem asks for
 
 **Level.** `0x14290a450` takes the gem's own level, kept within the levels its item may have. It looks up the

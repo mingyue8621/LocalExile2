@@ -333,8 +333,10 @@ public sealed partial class InstanceSessionPoe2
         // A skill that is gone keeps its place on the skill bar (the client keeps the skill, greyed): the wand's Chaos Bolt
         // was missing from the bar after the wand came off and went back on (live 2026-11-29).
         // A skill new to the client's list (the first time a weapon's skill comes) needs the full list (SkillListUpdate).
-        if (changed.Count > 0) messages.Add(SkillListUpdate(changed.Select(s => s.Id)));
+        // A glove with both added attack damage and gem levels also takes this path.
+        // Publish its global level stats before refreshing the skill panel.
         messages.AddRange(EquipmentStatsMessages());
+        if (changed.Count > 0) messages.Add(SkillListUpdate(changed.Select(s => s.Id)));
         return messages;
     }
 

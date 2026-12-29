@@ -230,9 +230,10 @@ public static class Poe2Areas
             string where = $"{o.Model?.Split('/')[^1]} at ({o.X}, {o.Y}) in {o.Room?.Split('/')[^1]}";
             // The cemetery arena contains two identical cylinders. Only entrance3 is a world exit.
             // The other is a disabled local teleport and must never inherit a room destination.
-            bool arena = area.Id == "G1_7" && string.Equals(o.Room?.Split('/')[^1], "arena.arm", StringComparison.OrdinalIgnoreCase);
-            if (arena && o.Transition?.StartsWith("teleport", StringComparison.Ordinal) == true) continue;
-            string? destination = arena && o.Transition == "entrance3" ? area.Connections[2] : Rule(rules, o);
+            // Mirrored rooms have a different path and object order but the same transition labels.
+            bool cemetery = area.Id == "G1_7";
+            if (cemetery && o.Transition == "teleport1disabled-Arena") continue;
+            string? destination = cemetery && o.Transition == "entrance3" ? area.Connections[2] : Rule(rules, o);
             if (destination is null && o.Room is not null && entrances is not null && entrances.TryGetValue(o.Room, out int k))
             {
                 if (k < 1 || k > area.Connections.Length) { notes.Add($"{where}: entrance{k}, but the area has {area.Connections.Length} connections; not created"); continue; }

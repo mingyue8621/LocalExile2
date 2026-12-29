@@ -187,10 +187,11 @@ public class BossesAct1Poe2Tests
         Assert.Equal(0, session.MonsterLife(0));
     }
 
-    [Fact]
-    public void Cemetery_exit_uses_the_world_transition_and_stays_open_after_a_saved_kill()
+    [Theory]
+    [InlineData("Rooms/Unique/arena.arm")]
+    [InlineData("Rooms/Unique/arena_flip.arm")]
+    public void Cemetery_exit_uses_the_world_transition_and_stays_open_after_a_saved_kill(string room)
     {
-        const string room = "Rooms/Unique/arena.arm";
         var area = Poe2Areas.ById("G1_7")!;
         var hunting = Poe2Areas.ById("G1_11")!;
         var entrance = new Poe2Areas.PlacedObject(AreaTransitionObjectPoe2.MetadataPath, null, room, 260, 200, 0);

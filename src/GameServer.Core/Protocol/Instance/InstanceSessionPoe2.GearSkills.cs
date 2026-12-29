@@ -134,16 +134,21 @@ public sealed partial class InstanceSessionPoe2
         _gearSkills = now;
         var hand = InstanceGemsPoe2.HandOf(_player.Skills);
         var changed = new List<GrantedSkillPoe2>();
+        var levelChanges = new List<uint>();
         var skills = (_player.Skills ?? []).Select(s =>
         {
             var made = s.Id >= InstanceGemsPoe2.FirstGemSkillId ? GemSkill(s.Id, hand) ?? s : WithGear(s);
             if (SameRecord(s, made)) return s;
+            if (s.Id >= InstanceGemsPoe2.FirstGemSkillId && s.EffectsPerLevelRow != made.EffectsPerLevelRow)
+                levelChanges.Add(s.Id);
             changed.Add(made);
             return made;
         }).ToList();
         if (changed.Count == 0) return [];
         _player = _player with { Skills = skills };
         _nextPersistentCheck = 0;   // a persistent skill's cost and minions follow its level
-        return [InstanceGemsPoe2.ActorSkills(PlayerId, changed)];
+        var actor = InstanceGemsPoe2.ActorSkills(PlayerId, changed);
+        // Refresh the affected panel entries after both the global stats and the new effect rows.
+        return levelChanges.Count == 0 ? [actor] : [actor, SkillListUpdate(levelChanges)];
     }
 }

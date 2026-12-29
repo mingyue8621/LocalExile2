@@ -76,6 +76,24 @@ public sealed partial class RealWorldPoe2Tests(ITestOutputHelper output, LocalBu
     static ushort Code(byte[] m) => BinaryPrimitives.ReadUInt16BigEndian(m);
     static int Distance(Cell a, Cell b) => (a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y);
 
+    [LocalWorldTheory]
+    [InlineData(1u)]
+    [InlineData(2u)]
+    public async Task Cemetery_layout_keeps_the_Hunting_Grounds_exit_in_both_orientations(uint seed)
+    {
+        using var manifest = OpenStage(out var stage);
+        var area = Poe2Areas.ById("G1_7")!;
+        var levels = Levels(stage);
+        var layout = await levels.Load(area.Id, seed);
+        var (exits, objects) = Program.Poe2Layout("local-test", area.Hash, seed, layout);
+        var marker = Assert.Single(objects, o => o.Transition == "entrance3" && o.Type.EndsWith("/AreaTransition_Animate"));
+        var exit = Assert.Single(exits, e => e.DestinationHash16 == Poe2Areas.ById("G1_11")!.Hash);
+        Assert.Equal((marker.X, marker.Y), (exit.GridX, exit.GridY));
+        var walkable = Assert.IsType<Func<int, int, bool>>(layout.Walkable);
+        var arrival = Poe2Areas.Arrival(exit.DestinationHash16, exits, objects, walkable);
+        Assert.True(arrival.HasValue && walkable(arrival.Value.X, arrival.Value.Y));
+    }
+
     [LocalWorldFact]
     public async Task Walk_from_camp_to_Clearfell_and_back_against_local_bundles()
     {
